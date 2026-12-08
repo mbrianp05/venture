@@ -17,6 +17,8 @@ import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { esquemaLogin } from '@/lib/validaciones/auth'
+import { validar } from '@/lib/validaciones/comun'
 
 export default function LoginPage() {
   const { user, loading, login } = useAuth()
@@ -56,14 +58,19 @@ export default function LoginPage() {
     event.preventDefault()
     setError('')
 
-    if (!usuario.trim() || !password) {
-      setError('Ingresa tu usuario y tu contraseña.')
+    const resultado = validar(esquemaLogin(), { usuario, password })
+    if (!resultado.ok) {
+      setError(
+        resultado.errores.usuario ||
+          resultado.errores.password ||
+          'Ingresa tu usuario y tu contraseña.',
+      )
       return
     }
 
     setEnviando(true)
     try {
-      await login(usuario.trim(), password)
+      await login(resultado.datos.usuario, resultado.datos.password)
       navigate({ to: '/' })
     } catch (loginError) {
       setError(loginError.message)

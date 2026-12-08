@@ -2,6 +2,8 @@ import { useState } from 'react'
 import { ChevronLeft, Home, Minus, Plus, ShoppingBag, Store, Truck, X } from 'lucide-react'
 import { formatCurrency } from '../lib/format'
 import { descuentoVigente, precioVigente } from '../lib/pricing'
+import { validar } from '../lib/validaciones/comun'
+import { esquemaEntrega } from '../lib/validaciones/facturas'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -142,16 +144,23 @@ export default function CartPanel({
   }
 
   function confirmarEntrega() {
-    if (aDomicilio && !direccion.trim()) {
-      setErrorDireccion('Escribe la dirección de entrega.')
+    const resultado = validar(esquemaEntrega(), {
+      a_domicilio: aDomicilio,
+      direccion,
+    })
+
+    if (!resultado.ok) {
+      setErrorDireccion(
+        resultado.errores.direccion || 'Escribe la dirección de entrega.',
+      )
       return
     }
 
     onCheckout(
-      aDomicilio
+      resultado.datos.a_domicilio
         ? {
             a_domicilio: true,
-            direccion: direccion.trim(),
+            direccion: resultado.datos.direccion,
           }
         : { a_domicilio: false },
     )

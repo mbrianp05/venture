@@ -17,11 +17,10 @@ import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { evaluarPassword, SCORE_MINIMO } from '@/lib/password'
+import { evaluarPassword } from '@/lib/password'
+import { esquemaRegistro } from '@/lib/validaciones/auth'
+import { validar } from '@/lib/validaciones/comun'
 import { cn } from '@/lib/utils'
-
-const USUARIO_PATTERN = /^[A-Za-z0-9._-]{3,30}$/
-const EMAIL_PATTERN = /^[^@\s]+@[^@\s]+\.[^@\s]{2,}$/
 
 const DATOS_INICIALES = {
   nombres: '',
@@ -96,63 +95,24 @@ export default function RegisterPage() {
     })
   }
 
-  function validar() {
-    const nuevos = {}
-    const nombres = datos.nombres.trim()
-    const apellidos = datos.apellidos.trim()
-    const usuario = datos.usuario.trim()
-    const email = datos.email.trim()
-
-    if (!nombres) nuevos.nombres = 'Ingresa tus nombres.'
-    if (!apellidos) nuevos.apellidos = 'Ingresa tus apellidos.'
-
-    if (!usuario) {
-      nuevos.usuario = 'Elige un nombre de usuario.'
-    } else if (!USUARIO_PATTERN.test(usuario)) {
-      nuevos.usuario =
-        'Entre 3 y 30 caracteres: letras, números, puntos, guiones o guiones bajos.'
-    }
-
-    if (email && !EMAIL_PATTERN.test(email)) {
-      nuevos.email = 'Ingresa un correo electrónico válido.'
-    }
-
-    if (!datos.password) {
-      nuevos.password = 'Elige una contraseña.'
-    } else if (datos.password.length < 8) {
-      nuevos.password = 'Usa al menos 8 caracteres.'
-    } else if (scorePassword < SCORE_MINIMO) {
-      nuevos.password = 'La contraseña es fácil de adivinar: suma palabras.'
-    }
-
-    if (datos.repetir !== datos.password) {
-      nuevos.repetir = 'Las contraseñas no coinciden.'
-    }
-
-    return nuevos
-  }
-
   async function handleSubmit(event) {
     event.preventDefault()
     setErrorGeneral('')
 
-    const nuevosErrores = validar()
-    if (Object.keys(nuevosErrores).length > 0) {
-      setErrores(nuevosErrores)
+    const resultado = validar(esquemaRegistro(scorePassword), datos)
+    if (!resultado.ok) {
+      setErrores(resultado.errores)
       setErrorGeneral('Revisa los campos marcados.')
       return
     }
 
+    const cuenta = { ...resultado.datos }
+    delete cuenta.repetir
+
     setEnviando(true)
     try {
-      await register({
-        nombres: datos.nombres.trim(),
-        apellidos: datos.apellidos.trim(),
-        usuario: datos.usuario.trim(),
-        email: datos.email.trim(),
-        password: datos.password,
-      })
-      toast.success(`Bienvenido, ${datos.nombres.trim()}.`)
+      await register(cuenta)
+      toast.success(`Bienvenido, ${cuenta.nombres}.`)
       navigate({ to: '/' })
     } catch (registroError) {
       if (registroError.campos) {

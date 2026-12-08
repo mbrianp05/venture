@@ -2,6 +2,12 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Image, Loader2, Plus, Save, X } from 'lucide-react'
 import { uploadProductPhoto } from '../api'
 import { TEXTO_REPOSICION } from '../lib/stock'
+import { primerError, validar } from '../lib/validaciones/comun'
+import {
+  MAX_FOTOS,
+  esquemaProducto,
+  validarFotosNuevas,
+} from '../lib/validaciones/productos'
 import CategoryAutocomplete from './CategoryAutocomplete'
 import DiscountEditor from './DiscountEditor'
 import { Badge } from '@/components/ui/badge'
@@ -9,9 +15,6 @@ import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-
-const MAX_FOTOS = 8
-const MAX_BYTES = 10 * 1024 * 1024
 
 const UNIDADES_BASE = [
   'unidad',
@@ -107,28 +110,21 @@ export default function ProductForm({
     event.target.value = ''
     if (files.length === 0) return
 
-    if (files.some((file) => !file.type.startsWith('image/'))) {
-      setError('Solo se pueden subir imágenes.')
+    const { error: errorFotos, aceptadas } = validarFotosNuevas(
+      files,
+      photos.length,
+    )
+    if (aceptadas.length === 0) {
+      setError(errorFotos)
       return
     }
 
-    if (files.some((file) => file.size > MAX_BYTES)) {
-      setError('Cada foto puede pesar hasta 10 MB.')
-      return
-    }
-
-    const room = MAX_FOTOS - photos.length
-    if (room <= 0) {
-      setError('Puedes subir hasta 8 fotos por producto.')
-      return
-    }
-
-    const next = files.slice(0, room).map((file) => ({
+    const next = aceptadas.map((file) => ({
       file,
       preview: URL.createObjectURL(file),
     }))
     setPhotos((current) => [...current, ...next])
-    setError(files.length > room ? 'Se agregaron las primeras 8 fotos.' : '')
+    setError(errorFotos)
   }
 
   function removePhoto(index) {
@@ -142,46 +138,21 @@ export default function ProductForm({
   async function handleSubmit(event) {
     event.preventDefault()
 
-    const nombre = values.nombre.trim()
-    const precio = Number.parseFloat(values.precio)
-    const stock = Number(values.stock)
-
-    if (!nombre) {
-      setError('Escribe un nombre para el producto.')
+    const resultado = validar(esquemaProducto(), {
+      nombre: values.nombre,
+      precio: values.precio,
+      stock: values.stock,
+      unidad_medida: values.unidad_medida,
+      descripcion: values.descripcion,
+      categoria: values.categoria,
+      descuento,
+    })
+    if (!resultado.ok) {
+      setError(primerError(resultado.errores))
       return
     }
 
-    if (!Number.isFinite(precio) || precio <= 0) {
-      setError('El precio tiene que ser mayor a cero.')
-      return
-    }
-
-    if (!Number.isInteger(stock) || stock < 0) {
-      setError('El stock tiene que ser un número entero mayor o igual a cero.')
-      return
-    }
-
-    let descuentoPayload = null
-    if (descuento) {
-      const porcentaje = Number.parseFloat(descuento.porcentaje)
-      if (!Number.isFinite(porcentaje) || porcentaje <= 0 || porcentaje >= 100) {
-        setError('El descuento tiene que ser un porcentaje entre 0 y 100.')
-        return
-      }
-      if (!descuento.desde || !descuento.hasta) {
-        setError('Elige las fechas de inicio y fin del descuento.')
-        return
-      }
-      if (descuento.desde > descuento.hasta) {
-        setError('La fecha de fin del descuento no puede ser anterior al inicio.')
-        return
-      }
-      descuentoPayload = {
-        porcentaje,
-        desde: descuento.desde,
-        hasta: descuento.hasta,
-      }
-    }
+    const datos = resultado.datos
 
     setError('')
     setSaving(true)
@@ -197,14 +168,9 @@ export default function ProductForm({
         }),
       )
       saved = await onSave({
-        nombre,
-        precio,
-        unidad_medida: values.unidad_medida.trim() || 'unidad',
-        descripcion: values.descripcion.trim(),
-        stock,
-        categoria: values.categoria.trim(),
-        descuento: descuentoPayload,
-        reposicion_pendiente: stock === 0 ? reposicionPendiente : false,
+        ...datos,
+        reposicion_pendiente:
+          datos.stock === 0 ? reposicionPendiente : false,
         fotos: urls.filter(Boolean),
       })
     } catch (uploadError) {
