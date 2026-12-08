@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   CalendarDays,
   ChevronDown,
@@ -12,7 +12,6 @@ import { getUsers, updateUserRole } from '../api'
 import { useAuth } from '../auth-context'
 import Pagination from '../components/Pagination'
 import { ROLES, ROL_INFO, rolDe } from '../lib/roles'
-import { normalizarTexto } from '../lib/text'
 import { useDebouncedValue } from '../lib/useDebounce'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -27,6 +26,18 @@ const fechaFormatter = new Intl.DateTimeFormat('es-ES', {
 })
 
 const USUARIOS_POR_PAGINA = 8
+
+const DATOS_VACIOS = {
+  usuarios: [],
+  total: 0,
+  pagina: 1,
+  por_pagina: USUARIOS_POR_PAGINA,
+  total_paginas: 1,
+  desde: 0,
+  hasta: 0,
+  conteo: { cliente: 0, empleado: 0, admin: 0 },
+  total_cuentas: 0,
+}
 
 function formatearFecha(valor) {
   if (!valor) return 'Sin fecha'
@@ -67,86 +78,65 @@ function UsersSkeleton() {
 
 export default function UsersPage() {
   const { user, refreshUser } = useAuth()
-  const [usuarios, setUsuarios] = useState([])
+  const [datos, setDatos] = useState(DATOS_VACIOS)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [busqueda, setBusqueda] = useState('')
   const busquedaDiferida = useDebouncedValue(busqueda)
   const [guardando, setGuardando] = useState(null)
   const [pagina, setPagina] = useState(1)
+  const solicitudRef = useRef(0)
+  const consultaRef = useRef(null)
 
-  const cargar = useCallback(async () => {
+  const cargar = useCallback(async (consulta) => {
+    consultaRef.current = consulta
+    const solicitud = solicitudRef.current + 1
+    solicitudRef.current = solicitud
     setLoading(true)
     setError('')
     try {
-      setUsuarios(await getUsers())
+      const data = await getUsers(consulta)
+      if (solicitud !== solicitudRef.current) return
+      setDatos(data)
     } catch (cargaError) {
+      if (solicitud !== solicitudRef.current) return
       setError(cargaError.message)
     } finally {
-      setLoading(false)
+      if (solicitud === solicitudRef.current) setLoading(false)
     }
   }, [])
 
   useEffect(() => {
-    // oxlint-disable-next-line react/set-state-in-effect -- carga inicial desde la API
-    cargar()
+    // oxlint-disable-next-line react/set-state-in-effect -- carga desde la API paginada
+    cargar({
+      pagina,
+      por_pagina: USUARIOS_POR_PAGINA,
+      busqueda: busquedaDiferida.trim(),
+    })
+  }, [busquedaDiferida, cargar, pagina])
+
+  const recargar = useCallback(() => {
+    if (consultaRef.current) cargar(consultaRef.current)
   }, [cargar])
 
-  const conteo = useMemo(() => {
-    const base = { cliente: 0, empleado: 0, admin: 0 }
-    for (const usuario of usuarios) {
-      base[rolDe(usuario)] += 1
-    }
-    return base
-  }, [usuarios])
-
-  const filtrados = useMemo(() => {
-    const termino = normalizarTexto(busquedaDiferida)
-    if (!termino) return usuarios
-    return usuarios.filter((usuario) => {
-      const texto = normalizarTexto(
-        [
-          usuario.nombres,
-          usuario.apellidos,
-          usuario.usuario,
-          usuario.email,
-        ].join(' '),
-      )
-      return texto.includes(termino)
-    })
-  }, [usuarios, busquedaDiferida])
-
+  const usuarios = datos.usuarios
+  const conteo = datos.conteo
   const unicoAdmin = conteo.admin <= 1
-  const totalCuentas = conteo.cliente + conteo.empleado + conteo.admin
-
-  const totalPaginas = Math.max(
-    1,
-    Math.ceil(filtrados.length / USUARIOS_POR_PAGINA),
-  )
-  const paginaActual = Math.min(pagina, totalPaginas)
-  const inicioPagina = (paginaActual - 1) * USUARIOS_POR_PAGINA
-  const visibles = filtrados.slice(
-    inicioPagina,
-    inicioPagina + USUARIOS_POR_PAGINA,
-  )
+  const totalCuentas = datos.total_cuentas
 
   async function cambiarRol(usuario, nuevoRol) {
     if (nuevoRol === rolDe(usuario) || guardando) return
 
     setGuardando(usuario.usuario)
     try {
-      const actualizado = await updateUserRole(usuario.usuario, nuevoRol)
-      setUsuarios((current) =>
-        current.map((item) =>
-          item.usuario === usuario.usuario ? { ...item, ...actualizado } : item,
-        ),
-      )
+      await updateUserRole(usuario.usuario, nuevoRol)
       toast.success(
         `@${usuario.usuario} ahora es ${ROL_INFO[nuevoRol].etiqueta.toLowerCase()}.`,
       )
       if (user?.usuario === usuario.usuario) {
         await refreshUser()
       }
+      await recargar()
     } catch (cambioError) {
       toast.error(cambioError.message)
     } finally {
@@ -208,8 +198,8 @@ export default function UsersPage() {
             {loading
               ? 'Cargando usuarios…'
               : hayBusqueda
-                ? `${filtrados.length} de ${usuarios.length} coincidencias`
-                : `${usuarios.length} ${usuarios.length === 1 ? 'cuenta registrada' : 'cuentas registradas'}`}
+                ? `${datos.total} de ${datos.total_cuentas} coincidencias`
+                : `${datos.total} ${datos.total === 1 ? 'cuenta registrada' : 'cuentas registradas'}`}
           </p>
 
           <label className="relative block w-full sm:max-w-xs">
@@ -242,13 +232,13 @@ export default function UsersPage() {
           </label>
         </div>
 
-        {!loading && !error && filtrados.length > 0 && (
+        {!loading && !error && datos.total > 0 && (
           <Pagination
-            pagina={paginaActual}
-            totalPaginas={totalPaginas}
-            total={filtrados.length}
-            desde={inicioPagina + 1}
-            hasta={inicioPagina + visibles.length}
+            pagina={datos.pagina}
+            totalPaginas={datos.total_paginas}
+            total={datos.total}
+            desde={datos.desde}
+            hasta={datos.hasta}
             onCambio={setPagina}
             etiqueta="usuarios"
             className="border-t-0 border-b"
@@ -263,7 +253,7 @@ export default function UsersPage() {
                 type="button"
                 variant="outline"
                 size="sm"
-                onClick={cargar}
+                onClick={recargar}
                 className="self-start border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive sm:self-auto"
               >
                 Reintentar
@@ -272,7 +262,7 @@ export default function UsersPage() {
           </Alert>
         ) : loading ? (
           <UsersSkeleton />
-        ) : filtrados.length === 0 ? (
+        ) : datos.total === 0 ? (
           <div className="py-14 text-center">
             <Search className="mx-auto size-6 text-muted-foreground" />
             <h2 className="mt-3 text-base font-semibold">Sin coincidencias</h2>
@@ -295,7 +285,7 @@ export default function UsersPage() {
           </div>
         ) : (
           <ul className="divide-y divide-border border-y border-border">
-            {visibles.map((usuario) => {
+            {usuarios.map((usuario) => {
               const rol = rolDe(usuario)
               const info = ROL_INFO[rol]
               const esUnoMismo = user?.usuario === usuario.usuario

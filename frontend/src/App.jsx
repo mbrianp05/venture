@@ -26,7 +26,9 @@ export default function App() {
   const navigate = useNavigate();
   const { user, logout } = useAuth();
   const [products, setProducts] = useState([]);
-  const [invoices, setInvoices] = useState([]);
+  const [invoiceCount, setInvoiceCount] = useState(0);
+  const [myInvoiceCount, setMyInvoiceCount] = useState(0);
+  const [invoicesVersion, setInvoicesVersion] = useState(0);
   const [config, setConfig] = useState({ costo_envio: 0 });
   const [cart, setCart] = useState([]);
   const [search, setSearch] = useState("");
@@ -49,17 +51,18 @@ export default function App() {
       const productsData = await getProducts();
 
       // Un visitante solo ve el catálogo: facturas y configuración requieren sesión.
-      let invoicesData = [];
+      let resumenFacturas = null;
       let configData = { costo_envio: 0 };
       if (user) {
-        [invoicesData, configData] = await Promise.all([
-          getInvoices(),
+        [resumenFacturas, configData] = await Promise.all([
+          getInvoices({ pagina: 1, por_pagina: 1 }),
           getConfig().catch(() => ({ costo_envio: 0 })),
         ]);
       }
 
       setProducts(productsData);
-      setInvoices(invoicesData);
+      setInvoiceCount(resumenFacturas?.total ?? 0);
+      setMyInvoiceCount(resumenFacturas?.conteos?.mias ?? 0);
       setConfig(configData);
     } catch (loadError) {
       setError(loadError.message);
@@ -81,22 +84,24 @@ export default function App() {
 
   const refreshInvoices = useCallback(async () => {
     if (!user) return;
+    // Las vistas paginadas recargan su página al cambiar la versión.
+    setInvoicesVersion((version) => version + 1);
     try {
-      const data = await getInvoices();
-      setInvoices(data);
-      setSelectedInvoice((current) =>
-        current
-          ? data.find(
-              (invoice) =>
-                invoice.numero === current.numero &&
-                String(invoice.usuario || '') === String(current.usuario || ''),
-            ) || null
-          : current,
-      );
+      const data = await getInvoices({ pagina: 1, por_pagina: 1 });
+      setInvoiceCount(data.total ?? 0);
+      setMyInvoiceCount(data.conteos?.mias ?? 0);
+      if (selectedInvoice?.codigo) {
+        const detalle = await getInvoices({
+          codigo: selectedInvoice.codigo,
+          pagina: 1,
+          por_pagina: 1,
+        });
+        setSelectedInvoice(detalle.facturas?.[0] ?? null);
+      }
     } catch {
       // La lista se vuelve a intentar en la próxima acción del usuario.
     }
-  }, [user]);
+  }, [selectedInvoice, user]);
 
   const addToCart = useCallback(
     (product) => {
@@ -197,7 +202,9 @@ export default function App() {
           };
         }),
       );
-      setInvoices((current) => [...current, invoice]);
+      setInvoicesVersion((version) => version + 1);
+      setInvoiceCount((count) => count + 1);
+      setMyInvoiceCount((count) => count + 1);
       setSelectedInvoice(invoice);
       setCart([]);
       setCartOpen(false);
@@ -219,14 +226,7 @@ export default function App() {
           motivoCancelacion,
           usuario,
         );
-        setInvoices((current) =>
-          current.map((invoice) =>
-            invoice.numero === updated.numero &&
-            invoice.usuario === updated.usuario
-              ? updated
-              : invoice,
-          ),
-        );
+        setInvoicesVersion((version) => version + 1);
         setSelectedInvoice((current) =>
           current &&
           current.numero === updated.numero &&
@@ -340,7 +340,9 @@ export default function App() {
 
   const appState = {
     products,
-    invoices,
+    invoiceCount,
+    myInvoiceCount,
+    invoicesVersion,
     config,
     cart,
     search,
@@ -362,7 +364,7 @@ export default function App() {
     <div className="min-h-screen bg-background">
       <Masthead
         productCount={products.length}
-        invoiceCount={invoices.length}
+        invoiceCount={invoiceCount}
         cartCount={cartCount}
         onOpenCart={() => setCartOpen(true)}
         user={user}

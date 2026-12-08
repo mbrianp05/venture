@@ -6,15 +6,17 @@ mediante ``database.ejecutar()``.
 """
 
 import secrets
+import unicodedata
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from uuid import uuid4
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import String, case, delete, func, or_, select
 
 from autenticacion import (
     ROL_ADMIN,
     ROL_POR_DEFECTO,
+    ROLES,
     actualizar_password,
     crear_usuario,
     normalizar_rol,
@@ -58,6 +60,41 @@ class ErrorServicio(Exception):
 
 def _dinero(valor):
     return Decimal(str(valor or 0)).quantize(CENTAVOS, rounding=ROUND_HALF_UP)
+
+
+def _normalizar_busqueda(valor):
+    """Texto comparable: sin acentos, en minúsculas y con espacios simples."""
+    texto = unicodedata.normalize("NFD", str(valor or ""))
+    texto = "".join(
+        letra for letra in texto if unicodedata.category(letra) != "Mn"
+    )
+    return " ".join(texto.casefold().split())
+
+
+def _columna_texto(*columnas):
+    """Expresión SQL normalizada para buscar sin distinguir acentos."""
+    return func.lower(
+        func.translate(
+            func.concat_ws(" ", *columnas),
+            "áéíóúüñç",
+            "aeiouunc",
+        )
+    )
+
+
+def _paginar(total, pagina, por_pagina):
+    """Devuelve la página efectiva, el total de páginas y el desplazamiento."""
+    total_paginas = max(1, (total + por_pagina - 1) // por_pagina)
+    pagina = min(max(1, pagina), total_paginas)
+    return pagina, total_paginas, (pagina - 1) * por_pagina
+
+
+def _rango(pagina, por_pagina, total, cantidad):
+    """Rango 1-based que se muestra para la página actual."""
+    if total <= 0 or cantidad <= 0:
+        return 0, 0
+    desde = (pagina - 1) * por_pagina + 1
+    return desde, desde + cantidad - 1
 
 
 def _fotos_limpias(valores):
@@ -138,22 +175,71 @@ async def crear_cuenta(valores):
         return usuario_publico(cuenta)
 
 
-async def listar_usuarios_admin():
+async def listar_usuarios_admin(pagina=1, por_pagina=8, busqueda=""):
     async with sesion_bd() as sesion:
+        filtros = []
+        termino = _normalizar_busqueda(busqueda)
+        if termino:
+            filtros.append(
+                _columna_texto(
+                    Usuario.nombres,
+                    Usuario.apellidos,
+                    Usuario.usuario,
+                    Usuario.email,
+                ).contains(termino)
+            )
+
+        total = int(
+            await sesion.scalar(
+                select(func.count()).select_from(Usuario).where(*filtros)
+            )
+            or 0
+        )
+        pagina, total_paginas, desplazamiento = _paginar(
+            total, pagina, por_pagina
+        )
+
         filas = await sesion.execute(
             select(Usuario, func.count(Factura.id))
             .outerjoin(Factura, Factura.usuario_id == Usuario.id)
+            .where(*filtros)
             .group_by(Usuario.id)
             .order_by(Usuario.id)
+            .offset(desplazamiento)
+            .limit(por_pagina)
         )
-        resultado = []
-        for indice, (usuario, facturas) in enumerate(filas.all()):
-            resultado.append({
+        fundador_id = await sesion.scalar(select(func.min(Usuario.id)))
+
+        conteo = {rol: 0 for rol in ROLES}
+        conteo_filas = await sesion.execute(
+            select(Usuario.rol, func.count())
+            .select_from(Usuario)
+            .group_by(Usuario.rol)
+        )
+        for rol, cantidad in conteo_filas:
+            conteo[normalizar_rol(rol)] += int(cantidad)
+
+        usuarios = [
+            {
                 **usuario_publico(usuario),
-                "fundador": indice == 0,
+                "fundador": usuario.id == fundador_id,
                 "facturas": int(facturas),
-            })
-        return resultado
+            }
+            for usuario, facturas in filas.all()
+        ]
+
+        desde, hasta = _rango(pagina, por_pagina, total, len(usuarios))
+        return {
+            "usuarios": usuarios,
+            "total": total,
+            "pagina": pagina,
+            "por_pagina": por_pagina,
+            "total_paginas": total_paginas,
+            "desde": desde,
+            "hasta": hasta,
+            "conteo": conteo,
+            "total_cuentas": sum(conteo.values()),
+        }
 
 
 async def actualizar_perfil(usuario_id, valores):
@@ -427,16 +513,130 @@ async def eliminar_producto(slug):
 
 
 # ===== FACTURAS =====
-async def listar_facturas(usuario_id=None, todas=False):
+async def listar_facturas(
+    usuario_id=None,
+    todas=False,
+    pagina=1,
+    por_pagina=9,
+    busqueda="",
+    desde=None,
+    hasta=None,
+    subtotal_min=None,
+    alcance="todas",
+    codigo="",
+):
     async with sesion_bd() as sesion:
-        consulta = select(Factura).order_by(Factura.fecha, Factura.id)
-        if not todas:
-            if usuario_id is None:
-                return []
-            consulta = consulta.where(Factura.usuario_id == usuario_id)
+        if not todas and usuario_id is None:
+            return {
+                "facturas": [],
+                "total": 0,
+                "pagina": 1,
+                "por_pagina": por_pagina,
+                "total_paginas": 1,
+                "desde": 0,
+                "hasta": 0,
+                "conteos": {"todas": 0, "mias": 0},
+                "resumen": {"total": 0.0, "canceladas": 0},
+            }
 
-        facturas = await sesion.scalars(consulta)
-        return [factura.to_dict() for factura in facturas]
+        filtros = []
+        if not todas:
+            filtros.append(Factura.usuario_id == usuario_id)
+        elif alcance == "mias":
+            filtros.append(Factura.usuario_id == usuario_id)
+
+        termino = _normalizar_busqueda(busqueda)
+        if termino:
+            filtros.append(
+                Factura.items.any(
+                    _columna_texto(
+                        FacturaItem.producto_nombre
+                    ).contains(termino)
+                )
+            )
+        if codigo:
+            filtros.append(Factura.codigo == str(codigo).strip().upper())
+        if desde:
+            filtros.append(Factura.fecha >= desde)
+        if hasta:
+            filtros.append(Factura.fecha <= hasta)
+        if subtotal_min is not None:
+            filtros.append(Factura.subtotal >= _dinero(subtotal_min))
+
+        total = int(
+            await sesion.scalar(
+                select(func.count()).select_from(Factura).where(*filtros)
+            )
+            or 0
+        )
+        pagina, total_paginas, desplazamiento = _paginar(
+            total, pagina, por_pagina
+        )
+
+        consulta = (
+            select(Factura)
+            .where(*filtros)
+            .order_by(
+                Factura.fecha.desc(),
+                Factura.creado_en.desc(),
+                Factura.id.desc(),
+            )
+            .offset(desplazamiento)
+            .limit(por_pagina)
+        )
+        facturas = list(await sesion.scalars(consulta))
+
+        no_canceladas = int(
+            await sesion.scalar(
+                select(func.count())
+                .select_from(Factura)
+                .where(*filtros, Factura.estado != "cancelada")
+            )
+            or 0
+        )
+        importe = await sesion.scalar(
+            select(func.coalesce(func.sum(Factura.total), 0)).where(
+                *filtros, Factura.estado != "cancelada"
+            )
+        )
+
+        propias = int(
+            await sesion.scalar(
+                select(func.count())
+                .select_from(Factura)
+                .where(Factura.usuario_id == usuario_id)
+            )
+            or 0
+        )
+        conteos = {
+            "todas": propias,
+            "mias": propias,
+        }
+        if todas:
+            conteos["todas"] = int(
+                await sesion.scalar(
+                    select(func.count()).select_from(Factura)
+                )
+                or 0
+            )
+
+        desde_rango, hasta_rango = _rango(
+            pagina, por_pagina, total, len(facturas)
+        )
+        return {
+            "facturas": [factura.to_dict() for factura in facturas],
+            "total": total,
+            "pagina": pagina,
+            "por_pagina": por_pagina,
+            "total_paginas": total_paginas,
+            "desde": desde_rango,
+            "hasta": hasta_rango,
+            "conteos": conteos,
+            "resumen": {
+                "total": float(importe or 0),
+                "canceladas": total - no_canceladas,
+            },
+        }
 
 
 async def _codigo_factura(sesion):
@@ -863,37 +1063,185 @@ async def datos_contabilidad():
 
 
 # ===== ENVÍOS =====
-async def _facturas_disponibles(sesion):
+def _filtros_disponibles():
+    """Facturas a domicilio pendientes y sin envío activo asignado."""
     ocupadas = (
         select(EnvioFactura.factura_id)
         .join(Envio, Envio.id == EnvioFactura.envio_id)
         .where(Envio.estado != "cancelado")
     )
-    consulta = (
-        select(Factura)
-        .where(
-            Factura.a_domicilio.is_(True),
-            Factura.estado.in_(("pendiente", "en_envio")),
-            ~Factura.id.in_(ocupadas),
-        )
-        .order_by(Factura.fecha, Factura.id)
+    return [
+        Factura.a_domicilio.is_(True),
+        Factura.estado.in_(("pendiente", "en_envio")),
+        ~Factura.id.in_(ocupadas),
+    ]
+
+
+def _filtro_busqueda_disponibles(termino):
+    """Búsqueda por factura, cliente, dirección o producto."""
+    return or_(
+        func.cast(Factura.numero, String).contains(termino),
+        _columna_texto(
+            Factura.usuario_legado,
+            Usuario.nombres,
+            Usuario.apellidos,
+            Usuario.usuario,
+            Factura.direccion,
+            Factura.ubicacion,
+        ).contains(termino),
+        Factura.items.any(
+            _columna_texto(FacturaItem.producto_nombre).contains(termino)
+        ),
     )
-    return list(await sesion.scalars(consulta))
 
 
-async def listar_envios():
+async def listar_envios(
+    pagina=1,
+    por_pagina=8,
+    disponibles_pagina=1,
+    disponibles_por_pagina=8,
+    busqueda="",
+):
     async with sesion_bd() as sesion:
+        total = int(
+            await sesion.scalar(select(func.count()).select_from(Envio)) or 0
+        )
+        pagina, total_paginas, desplazamiento = _paginar(
+            total, pagina, por_pagina
+        )
         envios = list(
             await sesion.scalars(
-                select(Envio).order_by(Envio.fecha.desc(), Envio.id.desc())
+                select(Envio)
+                .order_by(Envio.fecha.desc(), Envio.id.desc())
+                .offset(desplazamiento)
+                .limit(por_pagina)
             )
         )
-        disponibles = await _facturas_disponibles(sesion)
+
+        filtros = _filtros_disponibles()
+        termino = _normalizar_busqueda(busqueda)
+        consulta_disponibles = (
+            select(Factura)
+            .outerjoin(Usuario, Usuario.id == Factura.usuario_id)
+            .where(*filtros)
+        )
+        if termino:
+            consulta_disponibles = consulta_disponibles.where(
+                _filtro_busqueda_disponibles(termino)
+            )
+
+        disponibles_total = int(
+            await sesion.scalar(
+                select(func.count())
+                .select_from(Factura)
+                .outerjoin(Usuario, Usuario.id == Factura.usuario_id)
+                .where(
+                    *filtros,
+                    *(
+                        [_filtro_busqueda_disponibles(termino)]
+                        if termino
+                        else []
+                    ),
+                )
+            )
+            or 0
+        )
+        (
+            disponibles_pagina,
+            disponibles_total_paginas,
+            disponibles_desplazamiento,
+        ) = _paginar(
+            disponibles_total, disponibles_pagina, disponibles_por_pagina
+        )
+        disponibles = list(
+            await sesion.scalars(
+                consulta_disponibles.order_by(
+                    Factura.numero.desc(),
+                    Factura.fecha.desc(),
+                    Factura.id.desc(),
+                )
+                .offset(disponibles_desplazamiento)
+                .limit(disponibles_por_pagina)
+            )
+        )
+
+        # Resumen global (independiente de la búsqueda y de la página).
+        por_agrupar = int(
+            await sesion.scalar(
+                select(func.count())
+                .select_from(Factura)
+                .where(*filtros)
+            )
+            or 0
+        )
+        total_por_enviar = await sesion.scalar(
+            select(func.coalesce(func.sum(Factura.total), 0)).where(*filtros)
+        )
+
+        resumen_filas = await sesion.execute(
+            select(
+                Envio.estado,
+                func.count(EnvioFactura.factura_id),
+                func.count(
+                    case(
+                        (
+                            Factura.estado.notin_(("pagada", "cancelada")),
+                            EnvioFactura.factura_id,
+                        )
+                    )
+                ),
+            )
+            .outerjoin(
+                EnvioFactura, EnvioFactura.envio_id == Envio.id
+            )
+            .outerjoin(Factura, Factura.id == EnvioFactura.factura_id)
+            .group_by(Envio.id, Envio.estado)
+        )
+
+        activos = 0
+        completados = 0
+        facturas_en_envio = 0
+        for estado, cantidad_facturas, abiertas in resumen_filas:
+            if estado == "cancelado":
+                continue
+            if cantidad_facturas and not abiertas:
+                completados += 1
+            else:
+                activos += 1
+                facturas_en_envio += int(cantidad_facturas)
+
+        desde, hasta = _rango(pagina, por_pagina, total, len(envios))
+        disponibles_desde, disponibles_hasta = _rango(
+            disponibles_pagina,
+            disponibles_por_pagina,
+            disponibles_total,
+            len(disponibles),
+        )
+
         return {
             "envios": [envio.to_publico() for envio in envios],
+            "total": total,
+            "pagina": pagina,
+            "por_pagina": por_pagina,
+            "total_paginas": total_paginas,
+            "desde": desde,
+            "hasta": hasta,
             "facturas_disponibles": [
                 factura.to_dict() for factura in disponibles
             ],
+            "disponibles_total": disponibles_total,
+            "disponibles_pagina": disponibles_pagina,
+            "disponibles_por_pagina": disponibles_por_pagina,
+            "disponibles_total_paginas": disponibles_total_paginas,
+            "disponibles_desde": disponibles_desde,
+            "disponibles_hasta": disponibles_hasta,
+            "resumen": {
+                "activos": activos,
+                "completados": completados,
+                "facturas_en_envio": facturas_en_envio,
+                "por_agrupar": por_agrupar,
+                "total_por_enviar": float(total_por_enviar or 0),
+            },
         }
 
 

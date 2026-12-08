@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Check,
   LoaderCircle,
@@ -15,9 +15,11 @@ import { createEnvio, getEnvios, updateEnvioEstado } from '../api'
 import { useAppState } from '../app-context'
 import { useAuth } from '../auth-context'
 import { formatCurrency } from '../lib/format'
-import { normalizarTexto } from '../lib/text'
 import { useDebouncedValue } from '../lib/useDebounce'
 import { esAdmin } from '../lib/roles'
+import { primerError, validar } from '../lib/validaciones/comun'
+import { esquemaCostoEnvio } from '../lib/validaciones/configuracion'
+import { esquemaNuevoEnvio } from '../lib/validaciones/facturas'
 import Pagination from '../components/Pagination'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -27,6 +29,30 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
 
 const POR_PAGINA = 8
+
+const DATOS_VACIOS = {
+  envios: [],
+  total: 0,
+  pagina: 1,
+  por_pagina: POR_PAGINA,
+  total_paginas: 1,
+  desde: 0,
+  hasta: 0,
+  facturas_disponibles: [],
+  disponibles_total: 0,
+  disponibles_pagina: 1,
+  disponibles_por_pagina: POR_PAGINA,
+  disponibles_total_paginas: 1,
+  disponibles_desde: 0,
+  disponibles_hasta: 0,
+  resumen: {
+    activos: 0,
+    completados: 0,
+    facturas_en_envio: 0,
+    por_agrupar: 0,
+    total_por_enviar: 0,
+  },
+}
 
 const ESTADOS_ENVIO = {
   completada: {
@@ -81,15 +107,17 @@ function CostoEnvioEditor({ costo, onSave }) {
   const [error, setError] = useState('')
   const [guardando, setGuardando] = useState(false)
 
-  const numero = Number(String(valor).replace(',', '.'))
-  const valido = Number.isFinite(numero) && numero >= 0
-  const redondeado = valido ? Math.round(numero * 100) / 100 : NaN
+  const evaluacion = validar(esquemaCostoEnvio(), { costo_envio: valor })
+  const valido = evaluacion.ok
+  const redondeado = valido
+    ? Math.round(evaluacion.datos.costo_envio * 100) / 100
+    : NaN
   const cambio = valido && redondeado !== Number(costo ?? 0)
 
   async function guardar(event) {
     event.preventDefault()
-    if (!valido) {
-      setError('Ingresa un monto válido, mayor o igual a cero.')
+    if (!evaluacion.ok) {
+      setError(primerError(evaluacion.errores))
       return
     }
     setError('')
@@ -165,10 +193,7 @@ export default function EnviosPage() {
   const { config, onUpdateConfig, onRefreshInvoices } = useAppState()
   const { user } = useAuth()
   const puedeEditarTasa = esAdmin(user)
-  const [datos, setDatos] = useState({
-    envios: [],
-    facturas_disponibles: [],
-  })
+  const [datos, setDatos] = useState(DATOS_VACIOS)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
   const [busqueda, setBusqueda] = useState('')
@@ -179,131 +204,102 @@ export default function EnviosPage() {
   const [paginaEnvios, setPaginaEnvios] = useState(1)
   const [creando, setCreando] = useState(false)
   const [accion, setAccion] = useState(null)
+  const solicitudRef = useRef(0)
+  const consultaRef = useRef(null)
 
-  const cargar = useCallback(async () => {
+  const cargar = useCallback(async (consulta) => {
+    consultaRef.current = consulta
+    const solicitud = solicitudRef.current + 1
+    solicitudRef.current = solicitud
+    setLoading(true)
     try {
-      const data = await getEnvios()
+      const data = await getEnvios({
+        pagina: consulta.pagina,
+        por_pagina: POR_PAGINA,
+        disponibles_pagina: consulta.disponibles_pagina,
+        disponibles_por_pagina: POR_PAGINA,
+        busqueda: consulta.busqueda,
+      })
+      if (solicitud !== solicitudRef.current) return
       setDatos(data)
       setError(null)
-      const disponibles = new Set(
-        data.facturas_disponibles.map((factura) => factura.codigo),
-      )
-      setSeleccion((actual) =>
-        actual.filter((codigo) => disponibles.has(codigo)),
-      )
     } catch (loadError) {
+      if (solicitud !== solicitudRef.current) return
       setError(loadError.message)
     } finally {
-      setLoading(false)
+      if (solicitud === solicitudRef.current) setLoading(false)
     }
   }, [])
 
   useEffect(() => {
-    // oxlint-disable-next-line react/set-state-in-effect -- carga inicial desde la API
-    cargar()
+    // oxlint-disable-next-line react/set-state-in-effect -- carga desde la API paginada
+    cargar({
+      pagina: paginaEnvios,
+      disponibles_pagina: paginaDisponibles,
+      busqueda: busquedaDiferida.trim(),
+    })
+  }, [busquedaDiferida, cargar, paginaDisponibles, paginaEnvios])
+
+  const recargar = useCallback(() => {
+    if (consultaRef.current) cargar(consultaRef.current)
   }, [cargar])
 
-  const disponiblesFiltradas = useMemo(() => {
-    const termino = normalizarTexto(busquedaDiferida)
-    return datos.facturas_disponibles
-      .filter((factura) => {
-        if (!termino) return true
-        const texto = [
-          factura.numero,
-          factura.usuario,
-          factura.envio?.direccion,
-          factura.envio?.ubicacion,
-          ...factura.items.map((item) => item.producto?.nombre),
-        ]
-          .filter(Boolean)
-          .join(' ')
-        return normalizarTexto(texto).includes(termino)
-      })
-      .sort((a, b) => b.numero - a.numero)
-  }, [datos.facturas_disponibles, busquedaDiferida])
+  const envios = datos.envios
+  const disponibles = datos.facturas_disponibles
+  const resumen = datos.resumen
+  const hayBusqueda = busquedaDiferida.trim() !== ''
 
-  const totalPaginasDisponibles = Math.max(
-    1,
-    Math.ceil(disponiblesFiltradas.length / POR_PAGINA),
-  )
-  const paginaDisponiblesActual = Math.min(
-    paginaDisponibles,
-    totalPaginasDisponibles,
-  )
-  const inicioDisponibles = (paginaDisponiblesActual - 1) * POR_PAGINA
-  const disponiblesVisibles = disponiblesFiltradas.slice(
-    inicioDisponibles,
-    inicioDisponibles + POR_PAGINA,
-  )
-
-  const totalPaginasEnvios = Math.max(
-    1,
-    Math.ceil(datos.envios.length / POR_PAGINA),
-  )
-  const paginaEnviosActual = Math.min(paginaEnvios, totalPaginasEnvios)
-  const inicioEnvios = (paginaEnviosActual - 1) * POR_PAGINA
-  const enviosVisibles = datos.envios.slice(
-    inicioEnvios,
-    inicioEnvios + POR_PAGINA,
-  )
-
-  const seleccionadas = useMemo(
-    () =>
-      datos.facturas_disponibles.filter((factura) =>
-        seleccion.includes(factura.codigo),
-      ),
-    [datos.facturas_disponibles, seleccion],
-  )
-  const totalSeleccionado = seleccionadas.reduce(
+  const codigosSeleccionados = new Set(seleccion.map((factura) => factura.codigo))
+  const totalSeleccionado = seleccion.reduce(
     (total, factura) => total + (Number(factura.total) || 0),
     0,
   )
   const todasVisiblesSeleccionadas =
-    disponiblesVisibles.length > 0 &&
-    disponiblesVisibles.every((factura) => seleccion.includes(factura.codigo))
+    disponibles.length > 0 &&
+    disponibles.every((factura) => codigosSeleccionados.has(factura.codigo))
 
-  const enviosActivos = datos.envios.filter(
-    (envio) => estadoEnvio(envio) === 'en_progreso',
-  )
-  const facturasEnEnvio = enviosActivos.reduce(
-    (total, envio) => total + envio.cantidad_facturas,
-    0,
-  )
-  const completados = datos.envios.filter(
-    (envio) => estadoEnvio(envio) === 'completada',
-  ).length
-  const totalPorEnviar = datos.facturas_disponibles.reduce(
-    (total, factura) => total + (Number(factura.total) || 0),
-    0,
-  )
-
-  function alternarFactura(codigo) {
+  function alternarFactura(factura) {
     setSeleccion((actual) =>
-      actual.includes(codigo)
-        ? actual.filter((item) => item !== codigo)
-        : [...actual, codigo],
+      actual.some((item) => item.codigo === factura.codigo)
+        ? actual.filter((item) => item.codigo !== factura.codigo)
+        : [...actual, factura],
     )
   }
 
   function alternarVisibles() {
-    const codigos = disponiblesVisibles.map((factura) => factura.codigo)
+    const visibles = new Set(disponibles.map((factura) => factura.codigo))
     setSeleccion((actual) => {
       if (todasVisiblesSeleccionadas) {
-        return actual.filter((codigo) => !codigos.includes(codigo))
+        return actual.filter((item) => !visibles.has(item.codigo))
       }
-      return [...new Set([...actual, ...codigos])]
+      const existentes = new Set(actual.map((item) => item.codigo))
+      return [
+        ...actual,
+        ...disponibles.filter((factura) => !existentes.has(factura.codigo)),
+      ]
     })
   }
 
   async function agrupar() {
     if (seleccion.length === 0 || creando) return
+
+    const codigos = seleccion.map((factura) => factura.codigo)
+    const resultado = validar(esquemaNuevoEnvio(), {
+      facturas: codigos,
+      notas,
+    })
+    if (!resultado.ok) {
+      toast.error(primerError(resultado.errores))
+      return
+    }
+
     setCreando(true)
-    const cantidad = seleccion.length
+    const cantidad = resultado.datos.facturas.length
     try {
-      await createEnvio(seleccion, notas.trim())
+      await createEnvio(resultado.datos.facturas, resultado.datos.notas)
       setSeleccion([])
       setNotas('')
-      await Promise.all([cargar(), onRefreshInvoices?.()])
+      await Promise.all([recargar(), onRefreshInvoices?.()])
       toast.success(
         cantidad === 1
           ? 'Se creó un envío con la factura seleccionada.'
@@ -311,7 +307,7 @@ export default function EnviosPage() {
       )
     } catch (createError) {
       toast.error(createError.message)
-      await cargar()
+      recargar()
     } finally {
       setCreando(false)
     }
@@ -322,7 +318,7 @@ export default function EnviosPage() {
     setAccion(envio.id)
     try {
       await updateEnvioEstado(envio.id, estado)
-      await Promise.all([cargar(), onRefreshInvoices?.()])
+      await Promise.all([recargar(), onRefreshInvoices?.()])
       toast.success(
         estado === 'entregado'
           ? `${envio.codigo}: envío entregado y facturas cobradas.`
@@ -368,10 +364,7 @@ export default function EnviosPage() {
             type="button"
             variant="outline"
             size="sm"
-            onClick={() => {
-              setLoading(true)
-              cargar()
-            }}
+            onClick={recargar}
             disabled={loading}
             className="h-8"
             aria-label="Actualizar envíos"
@@ -395,7 +388,7 @@ export default function EnviosPage() {
               type="button"
               variant="outline"
               size="sm"
-              onClick={cargar}
+              onClick={recargar}
               className="self-start border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive sm:self-auto"
             >
               Reintentar
@@ -409,30 +402,32 @@ export default function EnviosPage() {
           <dl className="flex flex-wrap items-baseline gap-x-8 gap-y-2">
             <div className="flex items-baseline gap-1.5">
               <dd className="text-lg font-semibold tabular-nums">
-                {enviosActivos.length}
+                {resumen.activos}
               </dd>
               <dt className="text-xs text-muted-foreground">envíos activos</dt>
               <span className="text-xs text-muted-foreground">
-                · {facturasEnEnvio}{' '}
-                {facturasEnEnvio === 1 ? 'factura en ruta' : 'facturas en ruta'}
+                · {resumen.facturas_en_envio}{' '}
+                {resumen.facturas_en_envio === 1
+                  ? 'factura en ruta'
+                  : 'facturas en ruta'}
               </span>
             </div>
             <div className="flex items-baseline gap-1.5">
               <dd className="text-lg font-semibold tabular-nums">
-                {datos.facturas_disponibles.length}
+                {resumen.por_agrupar}
               </dd>
               <dt className="text-xs text-muted-foreground">
                 facturas por agrupar
               </dt>
-              {datos.facturas_disponibles.length > 0 && (
+              {resumen.por_agrupar > 0 && (
                 <span className="text-xs text-muted-foreground">
-                  · {formatCurrency(totalPorEnviar)}
+                  · {formatCurrency(resumen.total_por_enviar)}
                 </span>
               )}
             </div>
             <div className="flex items-baseline gap-1.5">
               <dd className="text-lg font-semibold tabular-nums">
-                {completados}
+                {resumen.completados}
               </dd>
               <dt className="text-xs text-muted-foreground">completados</dt>
             </div>
@@ -528,26 +523,26 @@ export default function EnviosPage() {
                   </div>
                 )}
 
-                {disponiblesFiltradas.length === 0 ? (
+                {datos.disponibles_total === 0 ? (
                   <div className="px-6 py-14 text-center">
                     <Truck className="mx-auto size-6 text-muted-foreground" />
                     <h2 className="mt-3 text-base font-semibold">
-                      {datos.facturas_disponibles.length === 0
-                        ? 'No hay facturas por agrupar'
-                        : 'Ninguna factura coincide'}
+                      {hayBusqueda
+                        ? 'Ninguna factura coincide'
+                        : 'No hay facturas por agrupar'}
                     </h2>
                     <p className="mx-auto mt-1.5 max-w-sm text-sm leading-snug text-muted-foreground">
-                      {datos.facturas_disponibles.length === 0
-                        ? 'Las facturas a domicilio pendientes aparecerán aquí para crear un envío.'
-                        : 'Prueba con otro cliente, otra dirección u otro número de factura.'}
+                      {hayBusqueda
+                        ? 'Prueba con otro cliente, otra dirección u otro número de factura.'
+                        : 'Las facturas a domicilio pendientes aparecerán aquí para crear un envío.'}
                     </p>
                   </div>
                 ) : (
                   <>
                     <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-2">
                       <p className="text-[11px] text-muted-foreground">
-                        {disponiblesFiltradas.length}{' '}
-                        {disponiblesFiltradas.length === 1
+                        {datos.disponibles_total}{' '}
+                        {datos.disponibles_total === 1
                           ? 'factura'
                           : 'facturas'}{' '}
                         disponibles
@@ -565,18 +560,18 @@ export default function EnviosPage() {
                       </Button>
                     </div>
                     <Pagination
-                      pagina={paginaDisponiblesActual}
-                      totalPaginas={totalPaginasDisponibles}
-                      total={disponiblesFiltradas.length}
-                      desde={inicioDisponibles + 1}
-                      hasta={inicioDisponibles + disponiblesVisibles.length}
+                      pagina={datos.disponibles_pagina}
+                      totalPaginas={datos.disponibles_total_paginas}
+                      total={datos.disponibles_total}
+                      desde={datos.disponibles_desde}
+                      hasta={datos.disponibles_hasta}
                       onCambio={setPaginaDisponibles}
                       etiqueta="facturas disponibles"
                       className="border-t-0 border-b"
                     />
                     <ul className="divide-y divide-border">
-                      {disponiblesVisibles.map((factura) => {
-                        const activa = seleccion.includes(factura.codigo)
+                      {disponibles.map((factura) => {
+                        const activa = codigosSeleccionados.has(factura.codigo)
                         const articulos = factura.items.reduce(
                           (total, item) => total + item.cantidad,
                           0,
@@ -586,7 +581,7 @@ export default function EnviosPage() {
                             <button
                               type="button"
                               aria-pressed={activa}
-                              onClick={() => alternarFactura(factura.codigo)}
+                              onClick={() => alternarFactura(factura)}
                               className={cn(
                                 'flex w-full items-start gap-3 px-4 py-3 text-left transition-colors',
                                 activa
@@ -646,14 +641,14 @@ export default function EnviosPage() {
                 <div className="border-b border-border px-4 py-3">
                   <h2 className="text-sm font-semibold">Envíos agrupados</h2>
                   <p className="mt-0.5 text-[11px] text-muted-foreground">
-                    {datos.envios.length}{' '}
-                    {datos.envios.length === 1
+                    {datos.total}{' '}
+                    {datos.total === 1
                       ? 'envío creado'
                       : 'envíos creados'}
                   </p>
                 </div>
 
-                {datos.envios.length === 0 ? (
+                {datos.total === 0 ? (
                   <div className="px-6 py-14 text-center">
                     <Truck className="mx-auto size-6 text-muted-foreground" />
                     <h2 className="mt-3 text-base font-semibold">
@@ -667,17 +662,17 @@ export default function EnviosPage() {
                 ) : (
                   <>
                     <Pagination
-                      pagina={paginaEnviosActual}
-                      totalPaginas={totalPaginasEnvios}
-                      total={datos.envios.length}
-                      desde={inicioEnvios + 1}
-                      hasta={inicioEnvios + enviosVisibles.length}
+                      pagina={datos.pagina}
+                      totalPaginas={datos.total_paginas}
+                      total={datos.total}
+                      desde={datos.desde}
+                      hasta={datos.hasta}
                       onCambio={setPaginaEnvios}
                       etiqueta="envíos"
                       className="border-t-0 border-b"
                     />
                     <ul className="divide-y divide-border">
-                      {enviosVisibles.map((envio) => {
+                      {envios.map((envio) => {
                         const ocupado = accion === envio.id
                         return (
                           <li key={envio.id} className="space-y-2 px-4 py-3.5">

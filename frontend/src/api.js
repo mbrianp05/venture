@@ -9,6 +9,16 @@ export class ApiError extends Error {
   }
 }
 
+function conParametros(path, params = {}) {
+  const query = new URLSearchParams();
+  Object.entries(params).forEach(([clave, valor]) => {
+    if (valor === undefined || valor === null || valor === "") return;
+    query.set(clave, String(valor));
+  });
+  const texto = query.toString();
+  return texto ? `${path}?${texto}` : path;
+}
+
 async function request(path, options = {}) {
   const { headers, ...rest } = options;
   const response = await fetch(`${API_URL}${path}`, {
@@ -98,8 +108,8 @@ export function updateConfig(config) {
   });
 }
 
-export function getInvoices() {
-  return request("/invoices");
+export function getInvoices(params = {}) {
+  return request(conParametros("/invoices", params));
 }
 
 export function createInvoice(items, envio = null) {
@@ -125,8 +135,8 @@ export function updateInvoiceState(
   });
 }
 
-export function getEnvios() {
-  return request("/envios");
+export function getEnvios(params = {}) {
+  return request(conParametros("/envios", params));
 }
 
 export function createEnvio(codigos, notas = "") {
@@ -151,8 +161,8 @@ export function getAuthEstado() {
   return request("/auth/estado");
 }
 
-export function getUsers() {
-  return request("/admin/usuarios");
+export function getUsers(params = {}) {
+  return request(conParametros("/admin/usuarios", params));
 }
 
 export function updateUserRole(usuario, rol) {

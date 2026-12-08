@@ -1,27 +1,34 @@
 import os
 import secrets
-from datetime import date, timedelta
+from datetime import timedelta
 from functools import wraps
 from uuid import uuid4
 
 from flask import Flask, g, jsonify, request, send_from_directory, session
 from flask_cors import CORS
 
-from autenticacion import (
-    ROL_ADMIN,
-    ROLES,
-    usuario_publico,
-    validar_cambio_password,
-    validar_perfil,
-    validar_registro,
-    verificar_password,
-)
+from autenticacion import ROL_ADMIN, usuario_publico, verificar_password
 from database import ejecutar, inicializar_base
 from limitador import LimitadorIntentos
-from models import ESTADOS_FACTURA, normalizar_envio
 import servicios
 from servicios import ErrorServicio
-from texto import sin_etiquetas
+from validaciones import (
+    ErrorValidacion,
+    validar_cambio_password,
+    validar_config,
+    validar_consulta_envios,
+    validar_consulta_facturas,
+    validar_consulta_usuarios,
+    validar_envio,
+    validar_estado_envio,
+    validar_estado_factura,
+    validar_factura,
+    validar_perfil,
+    validar_producto,
+    validar_producto_update,
+    validar_registro,
+    validar_rol,
+)
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(BASE_DIR, "data")
@@ -179,61 +186,6 @@ def requiere_roles(*roles):
     return decorador
 
 
-def normalizar_categoria(valor):
-    return sin_etiquetas(valor).strip()[:60]
-
-
-def parsear_descuento(valor):
-    """Valida el descuento recibido y devuelve (descuento, error)."""
-    if valor in (None, "", {}):
-        return None, None
-    if not isinstance(valor, dict):
-        return None, "El descuento debe incluir un porcentaje y un periodo."
-
-    try:
-        porcentaje = float(valor.get("porcentaje"))
-    except (TypeError, ValueError):
-        return None, "El porcentaje de descuento debe ser un número."
-    if not 0 < porcentaje < 100:
-        return None, "El porcentaje de descuento debe estar entre 0 y 100."
-
-    fechas = []
-    for campo, etiqueta in (("desde", "inicio"), ("hasta", "fin")):
-        try:
-            fechas.append(date.fromisoformat(str(valor.get(campo))[:10]))
-        except (TypeError, ValueError):
-            return None, f"La fecha de {etiqueta} del descuento no es válida."
-    if fechas[0] > fechas[1]:
-        return None, "La fecha de fin debe ser igual o posterior al inicio."
-
-    return {
-        "porcentaje": round(porcentaje, 2),
-        "desde": fechas[0].isoformat(),
-        "hasta": fechas[1].isoformat(),
-    }, None
-
-
-def parsear_envio(valor):
-    """Valida los datos de entrega y devuelve (envio, error)."""
-    if valor in (None, "", {}):
-        return normalizar_envio(None), None
-    if not isinstance(valor, dict):
-        return None, "Los datos de envío no son válidos."
-
-    if not valor.get("a_domicilio"):
-        return normalizar_envio({"a_domicilio": False}), None
-
-    direccion = sin_etiquetas(valor.get("direccion")).strip()
-    if not direccion:
-        return None, "Escribe la dirección de entrega."
-
-    return {
-        "a_domicilio": True,
-        "ubicacion": "",
-        "direccion": direccion[:200],
-    }, None
-
-
 # ===== SERVIR LA INTERFAZ =====
 @app.route("/")
 def index():
@@ -336,6 +288,11 @@ def api_internal_error(error):
     if not es_ruta_api():
         return error
     return jsonify({"error": "Error interno del servidor."}), 500
+
+
+@app.errorhandler(ErrorValidacion)
+def api_error_validacion(error):
+    return jsonify({"error": error.mensaje, "campos": error.campos}), 400
 
 
 @app.errorhandler(ErrorServicio)
@@ -472,18 +429,17 @@ def auth_change_password():
 @app.route("/api/admin/usuarios", methods=["GET"])
 @requiere_roles(ROL_ADMIN)
 def admin_listar_usuarios():
-    return jsonify(ejecutar(servicios.listar_usuarios_admin()))
+    filtros = validar_consulta_usuarios(request.args.to_dict())
+    return jsonify(
+        ejecutar(servicios.listar_usuarios_admin(**filtros))
+    )
 
 
 @app.route("/api/admin/usuarios/<nombre>/rol", methods=["PATCH"])
 @requiere_roles(ROL_ADMIN)
 def admin_cambiar_rol(nombre):
-    datos = request.get_json(silent=True) or {}
-    rol = str(datos.get("rol") or "").strip()
-    if rol not in ROLES:
-        return jsonify({"error": "El rol indicado no es válido."}), 400
-
-    return jsonify(ejecutar(servicios.cambiar_rol(nombre, rol)))
+    datos = validar_rol(request.get_json(silent=True) or {})
+    return jsonify(ejecutar(servicios.cambiar_rol(nombre, datos["rol"])))
 
 
 @app.route("/api/contabilidad", methods=["GET"])
@@ -501,18 +457,8 @@ def get_config():
 @app.route("/api/config", methods=["PUT"])
 @requiere_roles(ROL_ADMIN)
 def update_config():
-    data = request.get_json(silent=True) or {}
-
-    try:
-        costo = float(data.get("costo_envio"))
-    except (TypeError, ValueError):
-        return jsonify({"error": "El costo de envío debe ser un número."}), 400
-    if costo < 0:
-        return jsonify({"error": "El costo de envío no puede ser negativo."}), 400
-    if costo > 1_000_000:
-        return jsonify({"error": "El costo de envío es demasiado alto."}), 400
-
-    return jsonify(ejecutar(servicios.actualizar_config(costo)))
+    datos = validar_config(request.get_json(silent=True) or {})
+    return jsonify(ejecutar(servicios.actualizar_config(datos["costo_envio"])))
 
 
 @app.route("/api/uploads", methods=["POST"])
@@ -545,111 +491,14 @@ def get_products():
 @app.route("/api/products", methods=["POST"])
 @requiere_roles(*ROLES_GESTION)
 def add_product():
-    data = request.get_json(silent=True) or {}
-    nombre = sin_etiquetas(data.get("nombre")).strip()
-    if not nombre:
-        return jsonify({"error": "El nombre no puede estar vacío."}), 400
-
-    try:
-        precio = float(data.get("precio"))
-    except (TypeError, ValueError):
-        return jsonify({"error": "El precio debe ser un número."}), 400
-    if precio <= 0:
-        return jsonify({"error": "El precio debe ser mayor a cero."}), 400
-
-    try:
-        stock = int(data.get("stock", 0))
-    except (TypeError, ValueError):
-        return jsonify({"error": "El stock debe ser un número entero."}), 400
-    if stock < 0:
-        return jsonify({"error": "El stock no puede ser negativo."}), 400
-
-    fotos = data.get("fotos")
-    if not isinstance(fotos, list):
-        fotos = [data["foto"]] if data.get("foto") else []
-
-    descuento, error_descuento = parsear_descuento(data.get("descuento"))
-    if error_descuento:
-        return jsonify({"error": error_descuento}), 400
-
-    producto = ejecutar(servicios.crear_producto({
-        "nombre": nombre,
-        "precio": precio,
-        "unidad_medida": (
-            sin_etiquetas(data.get("unidad_medida") or "unidad").strip()
-            or "unidad"
-        ),
-        "descripcion": sin_etiquetas(data.get("descripcion")).strip(),
-        "fotos": [url for url in fotos if isinstance(url, str) and url],
-        "stock": stock,
-        "categoria": normalizar_categoria(data.get("categoria")),
-        "descuento": descuento,
-        "reposicion_pendiente": bool(data.get("reposicion_pendiente")),
-    }))
-    return jsonify(producto)
+    datos = validar_producto(request.get_json(silent=True) or {})
+    return jsonify(ejecutar(servicios.crear_producto(datos)))
 
 
 @app.route("/api/products/<slug>", methods=["PUT"])
 @requiere_roles(*ROLES_GESTION)
 def update_product(slug):
-    data = request.get_json(silent=True) or {}
-    cambios = {}
-
-    if "nombre" in data:
-        nuevo_nombre = sin_etiquetas(data.get("nombre")).strip()
-        if not nuevo_nombre:
-            return jsonify({"error": "El nombre no puede estar vacío."}), 400
-        cambios["nombre"] = nuevo_nombre
-
-    if "precio" in data:
-        try:
-            precio = float(data.get("precio"))
-        except (TypeError, ValueError):
-            return jsonify({"error": "El precio debe ser un número."}), 400
-        if precio <= 0:
-            return jsonify({"error": "El precio debe ser mayor a cero."}), 400
-        cambios["precio"] = precio
-
-    if "stock" in data:
-        try:
-            stock_nuevo = int(data.get("stock"))
-        except (TypeError, ValueError):
-            return jsonify({
-                "error": "El stock debe ser un número entero."
-            }), 400
-        if stock_nuevo < 0:
-            return jsonify({"error": "El stock no puede ser negativo."}), 400
-        cambios["stock"] = stock_nuevo
-
-    if "descuento" in data:
-        descuento_nuevo, error_descuento = parsear_descuento(
-            data.get("descuento")
-        )
-        if error_descuento:
-            return jsonify({"error": error_descuento}), 400
-        cambios["descuento"] = descuento_nuevo
-
-    fotos = data.get("fotos")
-    if isinstance(fotos, list):
-        cambios["fotos"] = [
-            url for url in fotos if isinstance(url, str) and url
-        ]
-    elif data.get("foto"):
-        cambios["fotos"] = [data["foto"]]
-
-    if "unidad_medida" in data:
-        cambios["unidad_medida"] = (
-            sin_etiquetas(data.get("unidad_medida")).strip() or "unidad"
-        )
-    if "descripcion" in data:
-        cambios["descripcion"] = sin_etiquetas(data.get("descripcion")).strip()
-    if "categoria" in data:
-        cambios["categoria"] = normalizar_categoria(data.get("categoria"))
-    if "reposicion_pendiente" in data:
-        cambios["reposicion_pendiente"] = bool(
-            data.get("reposicion_pendiente")
-        )
-
+    cambios = validar_producto_update(request.get_json(silent=True) or {})
     return jsonify(ejecutar(servicios.actualizar_producto(slug, cambios)))
 
 
@@ -666,107 +515,64 @@ def get_invoices():
     if not cuenta:
         return jsonify({"error": "Necesitas iniciar sesión."}), 401
 
+    filtros = validar_consulta_facturas(request.args.to_dict())
     # Clientes ven solo sus facturas; empleados y administradores, todas.
     todas = cuenta["rol"] in ROLES_GESTION
     return jsonify(ejecutar(
-        servicios.listar_facturas(usuario_id=cuenta["id"], todas=todas)
+        servicios.listar_facturas(
+            usuario_id=cuenta["id"],
+            todas=todas,
+            **filtros,
+        )
     ))
 
 
 @app.route("/api/invoices", methods=["POST"])
 def create_invoice():
-    data = request.get_json(silent=True) or {}
-    items = data.get("items")
-    if not isinstance(items, list) or not items:
-        return jsonify({"error": "La factura no tiene artículos."}), 400
-
-    envio, error_envio = parsear_envio(data.get("envio"))
-    if error_envio:
-        return jsonify({"error": error_envio}), 400
+    datos = validar_factura(request.get_json(silent=True) or {})
 
     cuenta = usuario_sesion()
     if not cuenta:
         return jsonify({"error": "Necesitas iniciar sesión."}), 401
 
-    pedidos = []
-    for item in items:
-        if not isinstance(item, dict):
-            return jsonify({
-                "error": "Hay un artículo inválido en la factura."
-            }), 400
-
-        producto_data = item.get("producto")
-        nombre = (
-            producto_data.get("nombre")
-            if isinstance(producto_data, dict)
-            else None
-        )
-        cantidad = item.get("cantidad")
-
-        if not isinstance(nombre, str) or not nombre.strip():
-            return jsonify({
-                "error": "Hay un artículo inválido en la factura."
-            }), 400
-        if isinstance(cantidad, bool) or not isinstance(cantidad, int) or cantidad <= 0:
-            return jsonify({
-                "error": "Las cantidades deben ser números enteros positivos."
-            }), 400
-
-        pedidos.append({"nombre": nombre, "cantidad": cantidad})
-
-    factura = ejecutar(servicios.crear_factura(cuenta["id"], pedidos, envio))
+    factura = ejecutar(
+        servicios.crear_factura(cuenta["id"], datos["items"], datos["envio"])
+    )
     return jsonify(factura)
 
 
 @app.route("/api/invoices/<int:numero>", methods=["PATCH"])
 @requiere_roles(*ROLES_GESTION)
 def update_invoice(numero):
-    data = request.get_json(silent=True) or {}
-    estado = str(data.get("estado") or "").strip()
-    if estado not in ESTADOS_FACTURA:
-        return jsonify({"error": "El estado indicado no es válido."}), 400
-
-    motivo = str(
-        data.get("motivo_cancelacion") or data.get("motivo") or ""
-    ).strip()
-    usuario = str(data.get("usuario") or "").strip()
-
+    datos = validar_estado_factura(request.get_json(silent=True) or {})
     return jsonify(ejecutar(
-        servicios.cambiar_estado_factura(numero, estado, motivo, usuario)
+        servicios.cambiar_estado_factura(
+            numero,
+            datos["estado"],
+            datos["motivo"],
+            datos["usuario"],
+        )
     ))
 
 
 @app.route("/api/envios", methods=["GET"])
 @requiere_roles(*ROLES_GESTION)
 def get_envios():
-    return jsonify(ejecutar(servicios.listar_envios()))
+    filtros = validar_consulta_envios(request.args.to_dict())
+    return jsonify(ejecutar(servicios.listar_envios(**filtros)))
 
 
 @app.route("/api/envios", methods=["POST"])
 @requiere_roles(*ROLES_GESTION)
 def create_envio():
-    data = request.get_json(silent=True) or {}
-    seleccion = data.get("facturas")
-    if not isinstance(seleccion, list) or not seleccion:
-        return jsonify({
-            "error": "Selecciona al menos una factura para el envío."
-        }), 400
-
-    codigos = []
-    for entrada in seleccion:
-        codigo = (
-            str(entrada.get("codigo") or "").strip()
-            if isinstance(entrada, dict)
-            else str(entrada or "").strip()
-        )
-        codigos.append(codigo)
+    datos = validar_envio(request.get_json(silent=True) or {})
 
     cuenta = usuario_sesion()
     if not cuenta:
         return jsonify({"error": "Necesitas iniciar sesión."}), 401
 
     envio = ejecutar(servicios.crear_envio(
-        cuenta["id"], codigos, data.get("notas") or ""
+        cuenta["id"], datos["facturas"], datos["notas"]
     ))
     return jsonify(envio), 201
 
@@ -774,12 +580,8 @@ def create_envio():
 @app.route("/api/envios/<envio_id>", methods=["PATCH"])
 @requiere_roles(*ROLES_GESTION)
 def update_envio(envio_id):
-    data = request.get_json(silent=True) or {}
-    estado = str(data.get("estado") or "").strip()
-    if estado not in ("entregado", "cancelado"):
-        return jsonify({"error": "El estado del envío no es válido."}), 400
-
-    return jsonify(ejecutar(servicios.actualizar_envio(envio_id, estado)))
+    datos = validar_estado_envio(request.get_json(silent=True) or {})
+    return jsonify(ejecutar(servicios.actualizar_envio(envio_id, datos["estado"])))
 
 
 if __name__ == "__main__":

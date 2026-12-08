@@ -23,12 +23,15 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { evaluarPassword, SCORE_MINIMO } from '@/lib/password'
+import { evaluarPassword } from '@/lib/password'
 import { ROL_INFO, rolDe } from '@/lib/roles'
+import {
+  esquemaCambioPassword,
+  esquemaPerfil,
+} from '@/lib/validaciones/auth'
+import { validar } from '@/lib/validaciones/comun'
 import { cn } from '@/lib/utils'
 
-const USUARIO_PATTERN = /^[A-Za-z0-9._-]{3,30}$/
-const EMAIL_PATTERN = /^[^@\s]+@[^@\s]+\.[^@\s]{2,}$/
 const fieldClass = 'bg-background/50 focus-visible:bg-background/70'
 
 const MESES = [
@@ -109,7 +112,7 @@ function inicialesDe(user) {
 
 export default function ProfilePage() {
   const { user, updateProfile, changePassword } = useAuth()
-  const { invoices } = useAppState()
+  const { myInvoiceCount } = useAppState()
 
   const [datos, setDatos] = useState(() => ({
     usuario: user?.usuario ?? '',
@@ -162,42 +165,20 @@ export default function ProfilePage() {
     })
   }
 
-  function validarPerfil() {
-    const nuevos = {}
-    const usuario = datos.usuario.trim()
-    const email = datos.email.trim()
-
-    if (!usuario) {
-      nuevos.usuario = 'Elige un nombre de usuario.'
-    } else if (!USUARIO_PATTERN.test(usuario)) {
-      nuevos.usuario =
-        'Entre 3 y 30 caracteres: letras, números, puntos, guiones o guiones bajos.'
-    }
-
-    if (email && !EMAIL_PATTERN.test(email)) {
-      nuevos.email = 'Ingresa un correo electrónico válido.'
-    }
-
-    return nuevos
-  }
-
   async function guardarPerfil(event) {
     event.preventDefault()
     setErrorGeneral('')
 
-    const nuevosErrores = validarPerfil()
-    if (Object.keys(nuevosErrores).length > 0) {
-      setErrores(nuevosErrores)
+    const resultado = validar(esquemaPerfil(), datos)
+    if (!resultado.ok) {
+      setErrores(resultado.errores)
       setErrorGeneral('Revisa los campos marcados.')
       return
     }
 
     setGuardando(true)
     try {
-      const sesion = await updateProfile({
-        usuario: datos.usuario.trim(),
-        email: datos.email.trim(),
-      })
+      const sesion = await updateProfile(resultado.datos)
       setDatos({
         usuario: sesion.usuario,
         email: sesion.email || '',
@@ -216,32 +197,24 @@ export default function ProfilePage() {
     event.preventDefault()
     setErrorPassword('')
 
-    const nuevosErrores = {}
-    if (!password.actual) {
-      nuevosErrores.password_actual = 'Ingresa tu contraseña actual.'
-    }
-    if (!password.nueva) {
-      nuevosErrores.password_nueva = 'Elige una contraseña nueva.'
-    } else if (password.nueva.length < 8) {
-      nuevosErrores.password_nueva = 'Usa al menos 8 caracteres.'
-    } else if (scorePassword < SCORE_MINIMO) {
-      nuevosErrores.password_nueva = 'La contraseña es fácil de adivinar: suma palabras.'
-    } else if (password.nueva === password.actual) {
-      nuevosErrores.password_nueva = 'Usa una contraseña distinta a la actual.'
-    }
-    if (password.repetir !== password.nueva) {
-      nuevosErrores.password_repetir = 'Las contraseñas no coinciden.'
-    }
+    const resultado = validar(esquemaCambioPassword(scorePassword), {
+      password_actual: password.actual,
+      password_nueva: password.nueva,
+      password_repetir: password.repetir,
+    })
 
-    if (Object.keys(nuevosErrores).length > 0) {
-      setErroresPassword(nuevosErrores)
+    if (!resultado.ok) {
+      setErroresPassword(resultado.errores)
       setErrorPassword('Revisa los campos marcados.')
       return
     }
 
     setCambiandoPassword(true)
     try {
-      await changePassword(password.actual, password.nueva)
+      await changePassword(
+        resultado.datos.password_actual,
+        resultado.datos.password_nueva,
+      )
       setPassword({ actual: '', nueva: '', repetir: '' })
       setErroresPassword({})
       toast.success('Contraseña actualizada.')
@@ -253,7 +226,7 @@ export default function ProfilePage() {
     }
   }
 
-  const facturasEmitidas = invoices.length
+  const facturasEmitidas = myInvoiceCount
 
   return (
     <div className="mx-auto w-full max-w-5xl">

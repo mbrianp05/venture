@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   ArrowLeft,
   Check,
@@ -10,7 +10,6 @@ import {
 } from 'lucide-react'
 import { formatCurrency, formatDate } from '../lib/format'
 import { precioVigente } from '../lib/pricing'
-import { normalizarTexto } from '../lib/text'
 import { useDebouncedValue } from '../lib/useDebounce'
 import DateRangePicker from './DateRangePicker'
 import InvoiceQR from './InvoiceQR'
@@ -426,7 +425,7 @@ function InvoiceDetail({ invoice, onBack, onUpdateState, canUpdateState }) {
 }
 
 const PERIODO_VACIO = { desde: null, hasta: null }
-const FACTURAS_POR_PAGINA = 9
+const POR_PAGINA = 9
 
 function FiltrosFacturas({
   busqueda,
@@ -512,8 +511,11 @@ function FiltrosFacturas({
 }
 
 export default function InvoicesView({
-  invoices,
+  datos,
   loading,
+  error,
+  onConsultar,
+  onRetry,
   selectedInvoice,
   onSelect,
   onClearSelection,
@@ -528,89 +530,32 @@ export default function InvoicesView({
   const [pagina, setPagina] = useState(1)
   const [alcance, setAlcance] = useState('todas')
 
-  // El campo responde al instante; el filtrado espera a que se deje de escribir.
+  // El campo responde al instante; la consulta espera a que se deje de escribir.
   const busquedaDiferida = useDebouncedValue(busqueda)
   const subtotalDiferido = useDebouncedValue(subtotalMin)
 
   const puedeAlternarAlcance = showOwner && Boolean(usuarioActual)
-  const facturasBase = useMemo(() => {
-    if (!puedeAlternarAlcance || alcance === 'todas') return invoices
-    const objetivo = String(usuarioActual).toLocaleLowerCase('es')
-    return invoices.filter(
-      (invoice) =>
-        String(invoice.usuario || '').toLocaleLowerCase('es') === objetivo,
-    )
-  }, [invoices, alcance, puedeAlternarAlcance, usuarioActual])
+  const conteos = datos.conteos || { todas: 0, mias: 0 }
+  const resumen = datos.resumen || { total: 0, canceladas: 0 }
+  const facturas = datos.facturas || []
+  const totalAlcance = Number(conteos[alcance] ?? datos.total) || 0
 
   const filtrosActivos =
     busquedaDiferida.trim() !== '' ||
     Boolean(periodo.desde || periodo.hasta) ||
     subtotalDiferido.trim() !== ''
 
-  const ordenCreacion = useMemo(() => {
-    const mapa = new Map()
-    invoices.forEach((invoice, indice) => {
-      mapa.set(claveFactura(invoice), indice)
+  useEffect(() => {
+    onConsultar({
+      pagina,
+      por_pagina: POR_PAGINA,
+      busqueda: busquedaDiferida.trim(),
+      desde: periodo.desde || '',
+      hasta: periodo.hasta || '',
+      subtotal_min: subtotalDiferido.trim(),
+      alcance,
     })
-    return mapa
-  }, [invoices])
-
-  const sorted = useMemo(() => {
-    const termino = normalizarTexto(busquedaDiferida)
-    const minimo =
-      subtotalDiferido.trim() === '' ? null : Number(subtotalDiferido)
-
-    return facturasBase
-      .filter((invoice) => {
-        if (termino) {
-          const coincide = invoice.items.some((item) =>
-            normalizarTexto(item.producto?.nombre).includes(termino),
-          )
-          if (!coincide) return false
-        }
-
-        const fecha = String(invoice.fecha || '').slice(0, 10)
-        if (periodo.desde && fecha < periodo.desde) return false
-        if (periodo.hasta && fecha > periodo.hasta) return false
-
-        const subtotal = Number(invoice.subtotal ?? invoice.total) || 0
-        if (minimo !== null && !Number.isNaN(minimo) && subtotal < minimo) {
-          return false
-        }
-
-        return true
-      })
-      .sort((a, b) => {
-        const fechaA = String(a.fecha || '').slice(0, 10)
-        const fechaB = String(b.fecha || '').slice(0, 10)
-        if (fechaA !== fechaB) return fechaB.localeCompare(fechaA)
-        // La numeración es por usuario: dentro del mismo día manda el orden
-        // de creación real, no el número de factura.
-        const posicionA = ordenCreacion.get(claveFactura(a)) ?? -1
-        const posicionB = ordenCreacion.get(claveFactura(b)) ?? -1
-        return posicionB - posicionA
-      })
-  }, [facturasBase, busquedaDiferida, periodo, subtotalDiferido, ordenCreacion])
-
-  const totalFiltrado = sorted.reduce(
-    (total, invoice) =>
-      invoice.estado === 'cancelada' ? total : total + (Number(invoice.total) || 0),
-    0,
-  )
-  const canceladasFiltradas = sorted.filter(
-    (invoice) => invoice.estado === 'cancelada',
-  ).length
-
-  const totalPaginas = Math.max(
-    1,
-    Math.ceil(sorted.length / FACTURAS_POR_PAGINA),
-  )
-  const paginaActual = Math.min(pagina, totalPaginas)
-  const inicioPagina = (paginaActual - 1) * FACTURAS_POR_PAGINA
-  const visibles = sorted.slice(
-    inicioPagina,
-    inicioPagina + FACTURAS_POR_PAGINA,
-  )
+  }, [alcance, busquedaDiferida, onConsultar, pagina, periodo, subtotalDiferido])
 
   function limpiarFiltros() {
     setBusqueda('')
@@ -625,12 +570,12 @@ export default function InvoicesView({
         <div>
           <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">Facturas</h1>
           <p className="mt-2 text-sm text-muted-foreground">
-            {facturasBase.length === 0
+            {totalAlcance === 0
               ? alcance === 'mias'
                 ? 'Todavía no emitiste ninguna factura.'
                 : 'Todavía no se emitió ninguna factura.'
-              : `${facturasBase.length} ${
-                  facturasBase.length === 1 ? 'factura' : 'facturas'
+              : `${totalAlcance} ${
+                  totalAlcance === 1 ? 'factura' : 'facturas'
                 } ${alcance === 'mias' ? 'tuyas' : 'emitidas'}`}
           </p>
         </div>
@@ -642,16 +587,8 @@ export default function InvoicesView({
             className="inline-flex items-center rounded-lg border border-border bg-card p-0.5"
           >
             {[
-              { valor: 'todas', etiqueta: 'Todas', total: invoices.length },
-              {
-                valor: 'mias',
-                etiqueta: 'Mías',
-                total: invoices.filter(
-                  (invoice) =>
-                    String(invoice.usuario || '').toLocaleLowerCase('es') ===
-                    String(usuarioActual).toLocaleLowerCase('es'),
-                ).length,
-              },
+              { valor: 'todas', etiqueta: 'Todas', total: conteos.todas },
+              { valor: 'mias', etiqueta: 'Mías', total: conteos.mias },
             ].map((opcion) => {
               const activo = alcance === opcion.valor
               return (
@@ -711,19 +648,19 @@ export default function InvoicesView({
         />
       ) : (
         <section aria-label="Facturas emitidas" className="space-y-4">
-          {!loading && sorted.length > 0 && (
+          {!loading && !error && datos.total > 0 && (
             <div className="flex flex-wrap items-end justify-between gap-3">
               <div className="min-w-0">
                 <p className="text-xs text-muted-foreground">
                   {filtrosActivos
-                    ? `${sorted.length} de ${facturasBase.length}`
-                    : sorted.length}{' '}
-                  {sorted.length === 1 ? 'factura' : 'facturas'}
+                    ? `${datos.total} de ${totalAlcance}`
+                    : datos.total}{' '}
+                  {datos.total === 1 ? 'factura' : 'facturas'}
                 </p>
-                {canceladasFiltradas > 0 && (
+                {resumen.canceladas > 0 && (
                   <p className="mt-0.5 text-[10px] text-muted-foreground">
-                    No incluye {canceladasFiltradas}{' '}
-                    {canceladasFiltradas === 1 ? 'cancelada' : 'canceladas'}.
+                    No incluye {resumen.canceladas}{' '}
+                    {resumen.canceladas === 1 ? 'cancelada' : 'canceladas'}.
                   </p>
                 )}
               </div>
@@ -732,34 +669,51 @@ export default function InvoicesView({
                   {filtrosActivos ? 'Total filtrado' : 'Total facturado'}
                 </p>
                 <p className="text-lg font-semibold leading-tight tracking-tight tabular-nums">
-                  {formatCurrency(totalFiltrado)}
+                  {formatCurrency(resumen.total)}
                 </p>
               </div>
             </div>
           )}
 
-          {loading ? (
+          {error ? (
+            <div className="rounded-xl border border-destructive/40 bg-destructive/5 px-4 py-3">
+              <p className="text-sm text-destructive">
+                No se pudieron cargar las facturas: {error}
+              </p>
+              {onRetry && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={onRetry}
+                  className="mt-3 border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                >
+                  Reintentar
+                </Button>
+              )}
+            </div>
+          ) : loading ? (
             <InvoiceListSkeleton />
-          ) : sorted.length === 0 ? (
+          ) : facturas.length === 0 ? (
             <div className="py-14 text-center">
-              {facturasBase.length === 0 ? (
+              {totalAlcance === 0 && !filtrosActivos ? (
                 <ReceiptText className="mx-auto size-6 text-muted-foreground" />
               ) : (
                 <Search className="mx-auto size-6 text-muted-foreground" />
               )}
               <h2 className="mt-3 text-base font-semibold">
-                {facturasBase.length === 0
+                {totalAlcance === 0 && !filtrosActivos
                   ? 'No hay facturas'
                   : 'Ninguna factura coincide'}
               </h2>
               <p className="mx-auto mt-1.5 max-w-xs text-sm leading-snug text-muted-foreground">
-                {facturasBase.length === 0
+                {totalAlcance === 0 && !filtrosActivos
                   ? alcance === 'mias'
                     ? 'Cuando emitas una factura desde el carrito la verás aquí.'
                     : 'Agrega productos al carrito y emite la primera factura desde el panel del carrito.'
                   : 'Prueba con otro producto, otro periodo o un subtotal mínimo menor.'}
               </p>
-              {facturasBase.length > 0 && filtrosActivos && (
+              {filtrosActivos && (
                 <Button
                   type="button"
                   variant="outline"
@@ -774,17 +728,17 @@ export default function InvoicesView({
           ) : (
             <>
               <Pagination
-                pagina={paginaActual}
-                totalPaginas={totalPaginas}
-                total={sorted.length}
-                desde={inicioPagina + 1}
-                hasta={inicioPagina + visibles.length}
+                pagina={datos.pagina}
+                totalPaginas={datos.total_paginas}
+                total={datos.total}
+                desde={datos.desde}
+                hasta={datos.hasta}
                 onCambio={setPagina}
                 etiqueta="facturas"
                 className="border-t-0 border-b"
               />
               <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-                {visibles.map((invoice) => {
+                {facturas.map((invoice) => {
                   const cancelada = invoice.estado === 'cancelada'
                   const itemCount = invoice.items.reduce(
                     (total, item) => total + item.cantidad,
