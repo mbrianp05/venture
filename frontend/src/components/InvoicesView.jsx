@@ -9,7 +9,6 @@ import {
   X,
 } from 'lucide-react'
 import { formatCurrency, formatDate } from '../lib/format'
-import { precioVigente } from '../lib/pricing'
 import { useDebouncedValue } from '../lib/useDebounce'
 import DateRangePicker from './DateRangePicker'
 import InvoiceQR from './InvoiceQR'
@@ -285,7 +284,9 @@ function InvoiceDetail({ invoice, onBack, onUpdateState, canUpdateState }) {
           </thead>
           <tbody>
             {invoice.items.map((item, index) => {
-              const precioUnitario = precioVigente(item.producto, invoice.fecha)
+              // El precio se congela al emitir la factura; nunca se recalcula
+              // con el precio o el descuento actuales del producto.
+              const precioUnitario = Number(item.precio_unitario) || 0
               return (
                 <tr key={`${item.producto.nombre}-${index}`} className="border-t border-border/70">
                   <td className="py-3 pr-3 text-sm leading-snug text-foreground">

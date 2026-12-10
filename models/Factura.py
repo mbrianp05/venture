@@ -186,6 +186,7 @@ class FacturaItem(Base):
     producto: Mapped[Producto | None] = relationship(lazy="selectin")
 
     def to_dict(self):
+        """Datos de la línea; el precio es el congelado al emitir la factura."""
         if self.producto is not None:
             producto = self.producto.to_dict()
         else:
@@ -200,4 +201,10 @@ class FacturaItem(Base):
                 "descuento": None,
                 "reposicion_pendiente": False,
             }
-        return {"producto": producto, "cantidad": int(self.cantidad)}
+        return {
+            "producto": producto,
+            "cantidad": int(self.cantidad),
+            # Copia histórica del precio: no depende del precio actual del producto.
+            "precio_unitario": float(self.precio_unitario),
+            "unidad_medida": self.unidad_medida,
+        }
