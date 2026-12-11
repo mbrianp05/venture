@@ -6,32 +6,35 @@ import { normalizarTexto } from '@/lib/text'
 
 const MAX_SUGERENCIAS = 8
 
-export default function CategoryAutocomplete({
+export default function CatalogAutocomplete({
   id,
   value,
   onChange,
-  categorias = [],
-  placeholder = 'Ej: Collares, Herramientas…',
+  opciones = [],
+  singular = 'categoría',
+  plural = 'categorías',
+  placeholder = 'Escribe o elige una opción…',
+  icon: Icono = Tag,
 }) {
   const [abierto, setAbierto] = useState(false)
   const [activo, setActivo] = useState(-1)
 
   const sugerencias = useMemo(() => {
     const buscado = normalizarTexto(value)
-    return categorias
-      .filter((categoria) => !buscado || normalizarTexto(categoria).includes(buscado))
+    return opciones
+      .filter((opcion) => !buscado || normalizarTexto(opcion).includes(buscado))
       .slice(0, MAX_SUGERENCIAS)
-  }, [categorias, value])
+  }, [opciones, value])
 
   const esNueva =
     value.trim().length > 0 &&
-    !categorias.some((categoria) => normalizarTexto(categoria) === normalizarTexto(value))
+    !opciones.some((opcion) => normalizarTexto(opcion) === normalizarTexto(value))
 
   const listboxId = `${id}-listbox`
   const mostrarLista = abierto
 
-  function seleccionar(categoria) {
-    onChange(categoria)
+  function seleccionar(opcion) {
+    onChange(opcion)
     setAbierto(false)
     setActivo(-1)
   }
@@ -72,7 +75,7 @@ export default function CategoryAutocomplete({
 
   return (
     <div className="relative">
-      <Tag className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+      <Icono className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
       <Input
         id={id}
         role="combobox"
@@ -101,24 +104,24 @@ export default function CategoryAutocomplete({
         <div
           id={listboxId}
           role="listbox"
-          aria-label="Categorías existentes"
+          aria-label={`${plural} existentes`}
           className="absolute z-50 mt-1 max-h-60 w-full overflow-y-auto rounded-md border border-border bg-popover p-1 text-popover-foreground shadow-lg"
         >
           {sugerencias.length === 0 ? (
             <p className="px-2 py-2 text-xs text-muted-foreground">
-              Todavía no hay categorías que coincidan.
+              Todavía no hay {plural} que coincidan.
             </p>
           ) : (
-            sugerencias.map((categoria, indice) => (
+            sugerencias.map((opcion, indice) => (
               <button
-                key={categoria}
+                key={opcion}
                 id={`${listboxId}-${indice}`}
                 type="button"
                 role="option"
                 aria-selected={indice === activo}
                 onMouseDown={(event) => event.preventDefault()}
                 onMouseEnter={() => setActivo(indice)}
-                onClick={() => seleccionar(categoria)}
+                onClick={() => seleccionar(opcion)}
                 className={cn(
                   'flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm outline-none',
                   indice === activo
@@ -126,15 +129,15 @@ export default function CategoryAutocomplete({
                     : 'text-foreground',
                 )}
               >
-                <Tag className="size-3.5 shrink-0 text-muted-foreground" />
-                <span className="truncate">{categoria}</span>
+                <Icono className="size-3.5 shrink-0 text-muted-foreground" />
+                <span className="truncate">{opcion}</span>
               </button>
             ))
           )}
 
           {esNueva && (
             <p className="mt-1 border-t border-border px-2 py-1.5 text-[11px] text-muted-foreground">
-              Se guardará como categoría nueva: «{value.trim()}».
+              Se guardará como {singular} nueva: «{value.trim()}».
             </p>
           )}
         </div>

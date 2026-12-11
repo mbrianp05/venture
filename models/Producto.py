@@ -45,6 +45,20 @@ Index(
 )
 
 
+class Unidad(Base):
+    __tablename__ = "unidades"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    nombre: Mapped[str] = mapped_column(String(30), nullable=False)
+
+
+Index(
+    "uq_unidades_nombre_lower",
+    func.lower(Unidad.nombre),
+    unique=True,
+)
+
+
 class Producto(Base):
     __tablename__ = "productos"
     __table_args__ = (
@@ -58,9 +72,6 @@ class Producto(Base):
         String(140), nullable=False, unique=True
     )
     precio: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
-    unidad_medida: Mapped[str] = mapped_column(
-        String(30), nullable=False, default="unidad"
-    )
     descripcion: Mapped[str] = mapped_column(Text, nullable=False, default="")
     stock: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     reposicion_pendiente: Mapped[bool] = mapped_column(
@@ -69,6 +80,9 @@ class Producto(Base):
     categoria_id: Mapped[int | None] = mapped_column(
         ForeignKey("categorias.id", ondelete="SET NULL"), nullable=True
     )
+    unidad_id: Mapped[int | None] = mapped_column(
+        ForeignKey("unidades.id", ondelete="SET NULL"), nullable=True
+    )
     creado: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
@@ -76,6 +90,7 @@ class Producto(Base):
     )
 
     categoria: Mapped[Categoria | None] = relationship(lazy="selectin")
+    unidad: Mapped[Unidad | None] = relationship(lazy="selectin")
     fotos: Mapped[list["ProductoFoto"]] = relationship(
         back_populates="producto",
         cascade="all, delete-orphan",
@@ -125,7 +140,7 @@ class Producto(Base):
             "nombre": self.nombre,
             "slug": self.slug,
             "precio": float(self.precio),
-            "unidad_medida": self.unidad_medida,
+            "unidad_medida": self.unidad.nombre if self.unidad else "unidad",
             "descripcion": self.descripcion,
             "categoria": self.categoria.nombre if self.categoria else "",
             "fotos": [foto.url for foto in self.fotos],

@@ -1,5 +1,5 @@
 from .Usuario import Usuario
-from .Producto import Categoria, Descuento, Producto, ProductoFoto
+from .Producto import Categoria, Descuento, Producto, ProductoFoto, Unidad
 from .Factura import (
     ESTADOS_FACTURA,
     ESTADO_POR_DEFECTO,
@@ -15,6 +15,7 @@ from .Carrito import Carrito
 __all__ = [
     "Usuario",
     "Categoria",
+    "Unidad",
     "Descuento",
     "Producto",
     "ProductoFoto",

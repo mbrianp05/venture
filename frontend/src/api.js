@@ -54,6 +54,10 @@ export function getProducts() {
   return request("/products");
 }
 
+export function getCatalogos() {
+  return request("/catalogos");
+}
+
 export function createProduct(product) {
   return request("/products", {
     method: "POST",

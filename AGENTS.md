@@ -26,7 +26,7 @@ Inventory, cart, and invoicing app: Flask JSON API + React/Tailwind frontend, ba
 - `slug.py` — `generar_slug()`/`posibles_slugs()`: slugs ASCII y variantes numeradas para los productos.
 - `models/` — SQLAlchemy ORM models, re-exported from `models/__init__.py`:
   - `Usuario.py` — `usuarios` (unique `lower(usuario)`, role check, timestamps).
-  - `Producto.py` — `categorias`, `productos`, `producto_fotos`, `producto_descuentos`.
+  - `Producto.py` — `categorias`, `unidades`, `productos`, `producto_fotos`, `producto_descuentos`.
   - `Factura.py` — `facturas`, `factura_items`, invoice states, shipping normalization, QR text.
   - `Envio.py` — `envios`, `envio_facturas` (shipment line references with order).
   - `Configuracion.py` — single-row `configuracion` (`id = 1`, `costo_envio`).
@@ -49,7 +49,8 @@ Normalized around independent entities and relationship tables:
 
 - `usuarios` — accounts and roles (`cliente`, `empleado`, `admin`).
 - `categorias` — one row per category; `productos.categoria_id` is a nullable FK. Unique case-insensitive name.
-- `productos` — unique URL `slug`, price, unit, description, stock, restock flag.
+- `unidades` — one row per unit of measure; `productos.unidad_id` is a nullable FK. Unique case-insensitive name. `productos` no longer stores `unidad_medida` as text.
+- `productos` — unique URL `slug`, price, description, stock, restock flag, `categoria_id` and `unidad_id`.
 - `producto_fotos` — one row per photo, ordered; the first is the cover.
 - `producto_descuentos` — one-to-one discount per product (`porcentaje`, `desde`, `hasta`).
 - `facturas` — invoice header, per-user `numero`, public `codigo`, delivery data, totals, state. `usuario_id` is a nullable FK; `usuario_legado` keeps the original name only for imported invoices whose account no longer exists.
@@ -62,7 +63,7 @@ Money uses `Numeric(12, 2)` (Decimal in Python, float only in JSON responses). C
 
 ## API
 
-`GET/POST /api/products`, `PUT/DELETE /api/products/<slug>`, `POST /api/uploads`, `GET/PUT /api/config`, `GET/POST /api/invoices`, `PATCH /api/invoices/<numero>`, `GET/POST /api/envios`, `PATCH /api/envios/<id>`, `GET /api/contabilidad`, `GET /api/admin/usuarios`, `PATCH /api/admin/usuarios/<nombre>/rol`, `POST /api/auth/register`, `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/auth/me`, `GET /api/auth/estado`, `PATCH /api/auth/perfil`, `POST /api/auth/password`.
+`GET/POST /api/products`, `PUT/DELETE /api/products/<slug>`, `GET /api/catalogos`, `POST /api/uploads`, `GET/PUT /api/config`, `GET/POST /api/invoices`, `PATCH /api/invoices/<numero>`, `GET/POST /api/envios`, `PATCH /api/envios/<id>`, `GET /api/contabilidad`, `GET /api/admin/usuarios`, `PATCH /api/admin/usuarios/<nombre>/rol`, `POST /api/auth/register`, `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/auth/me`, `GET /api/auth/estado`, `PATCH /api/auth/perfil`, `POST /api/auth/password`.
 
 Los listados paginados leen la URL: `GET /api/invoices`, `GET /api/admin/usuarios` y `GET /api/envios` aceptan `pagina`, `por_pagina` (máx. 50) y `busqueda`; facturas añade `desde`, `hasta`, `subtotal_min`, `alcance` (`todas`/`mias`) y `codigo`; envíos añade `disponibles_pagina` y `disponibles_por_pagina` para su segundo listado. `validar_consulta_*` descarta parámetros vacíos y responde `400` con `{error, campos}` si algún valor no es válido.
 
@@ -103,4 +104,6 @@ Los listados paginados leen la URL: `GET /api/invoices`, `GET /api/admin/usuario
 - The Flask static route is disabled (`static_folder=None`): its GET-only catch-all used to answer `405` for non-GET requests on unknown paths. `app.py` serves `/assets/<path:filename>` and `/favicon.svg` explicitly and keeps the SPA fallback in the 404 handler.
 - Product update/delete routes and the product detail page use the unique `slug` column (`<slug>` / `/productos/$slug`), never the name. `slug.py` generates it from the sanitized name, adding `-2`, `-3` … when taken; renaming a product regenerates its slug and the response carries the new one. Update/delete endpoints return `404` for an unknown slug.
 - Todo texto libre del usuario pasa por `texto.sin_etiquetas()` antes de guardarse (productos, cuentas, dirección y motivo de facturas, notas de envíos y el importador). Aplícalo en cualquier ruta de escritura nueva; conserva el texto interior (`<b>Hola</b>` → `Hola`) y no toca comparaciones como `3 < 4`.
+- Categorías y unidades se reutilizan por nombre normalizado (sin acentos, minúsculas y espacios simples) con `texto.normalizar_nombre()`: `obtener_categoria()` y `obtener_unidad()` en `servicios.py` crean el registro solo si no existe. Los índices `uq_categorias_nombre_lower` y `uq_unidades_nombre_lower` respaldan la unicidad. `eliminar_producto()` borra las categorías y unidades que quedan sin productos.
+- `GET /api/catalogos` devuelve `{categorias, unidades}` desde la BD; `ProductForm` lo carga al abrirse y usa `CatalogAutocomplete` para ambos campos. El campo que se escribe libre se envía como texto y el backend lo registra o reutiliza. `crear_tablas()` migra la antigua columna `productos.unidad_medida` a `unidades` y la elimina; `factura_items.unidad_medida` sigue siendo el snapshot histórico de cada línea.
 - `README.md` is UTF-8. Older copies were UTF-16LE with a BOM; if you see a BOM, normalize the file to UTF-8.

@@ -34,12 +34,13 @@ from models import (
     FacturaItem,
     Producto,
     ProductoFoto,
+    Unidad,
     Usuario,
     estado_inicial,
     normalizar_envio,
 )
 from slug import posibles_slugs
-from texto import sin_etiquetas
+from texto import normalizar_nombre, sin_etiquetas
 
 CENTAVOS = Decimal("0.01")
 
@@ -335,21 +336,42 @@ async def listar_productos():
         return [_producto_desde_filas(producto) for producto in productos]
 
 
-async def _obtener_categoria(sesion, nombre):
-    nombre = sin_etiquetas(nombre).strip()[:60]
+async def listar_catalogos():
+    """Categorías y unidades registradas, para los autocompletados."""
+    async with sesion_bd() as sesion:
+        categorias = list(await sesion.scalars(
+            select(Categoria.nombre).order_by(func.lower(Categoria.nombre))
+        ))
+        unidades = list(await sesion.scalars(
+            select(Unidad.nombre).order_by(func.lower(Unidad.nombre))
+        ))
+        return {"categorias": categorias, "unidades": unidades}
+
+
+async def _obtener_catalogo(sesion, modelo, nombre, maximo):
+    """Reutiliza el registro con el mismo nombre normalizado o lo crea."""
+    nombre = sin_etiquetas(nombre).strip()[:maximo]
     if not nombre:
         return None
 
-    categoria = await sesion.scalar(
-        select(Categoria).where(func.lower(Categoria.nombre) == nombre.casefold())
-    )
-    if categoria:
-        return categoria
+    clave = normalizar_nombre(nombre)
+    for registro in await sesion.scalars(select(modelo)):
+        if normalizar_nombre(registro.nombre) == clave:
+            return registro
 
-    categoria = Categoria(nombre=nombre)
-    sesion.add(categoria)
+    registro = modelo(nombre=nombre)
+    sesion.add(registro)
     await sesion.flush()
-    return categoria
+    return registro
+
+
+async def obtener_categoria(sesion, nombre):
+    return await _obtener_catalogo(sesion, Categoria, nombre, 60)
+
+
+async def obtener_unidad(sesion, nombre):
+    limpio = sin_etiquetas(nombre).strip() or "unidad"
+    return await _obtener_catalogo(sesion, Unidad, limpio, 30)
 
 
 async def _slug_libre(sesion, nombre, producto_id=None):
@@ -374,19 +396,18 @@ async def crear_producto(datos):
             raise ErrorServicio("Ya existe un producto con ese nombre.", 409)
 
         stock = int(datos.get("stock") or 0)
+        unidad = await obtener_unidad(sesion, datos.get("unidad_medida"))
         producto = Producto(
             nombre=nombre,
             slug=await _slug_libre(sesion, nombre),
             precio=_dinero(datos["precio"]),
-            unidad_medida=sin_etiquetas(
-                datos.get("unidad_medida") or "unidad"
-            ).strip() or "unidad",
             descripcion=sin_etiquetas(datos.get("descripcion")).strip(),
             stock=stock,
             reposicion_pendiente=bool(datos.get("reposicion_pendiente"))
             and stock <= 0,
         )
-        producto.categoria = await _obtener_categoria(
+        producto.unidad = unidad
+        producto.categoria = await obtener_categoria(
             sesion, datos.get("categoria")
         )
         producto.fotos = [
@@ -442,15 +463,15 @@ async def actualizar_producto(slug_original, cambios):
         if "stock" in cambios:
             producto.stock = int(cambios["stock"])
         if "unidad_medida" in cambios:
-            producto.unidad_medida = (
-                sin_etiquetas(cambios["unidad_medida"]).strip() or "unidad"
+            producto.unidad = await obtener_unidad(
+                sesion, cambios["unidad_medida"]
             )
         if "descripcion" in cambios:
             producto.descripcion = sin_etiquetas(
                 cambios["descripcion"]
             ).strip()
         if "categoria" in cambios:
-            producto.categoria = await _obtener_categoria(
+            producto.categoria = await obtener_categoria(
                 sesion, cambios.get("categoria")
             )
         if "descuento" in cambios:
@@ -500,12 +521,21 @@ async def eliminar_producto(slug):
         await sesion.delete(producto)
         await sesion.flush()
 
-        # Limpia las categorías que quedaron sin productos.
+        # Limpia las categorías y unidades que quedaron sin productos.
         await sesion.execute(
             delete(Categoria).where(
                 Categoria.id.not_in(
                     select(Producto.categoria_id).where(
                         Producto.categoria_id.is_not(None)
+                    )
+                )
+            )
+        )
+        await sesion.execute(
+            delete(Unidad).where(
+                Unidad.id.not_in(
+                    select(Producto.unidad_id).where(
+                        Producto.unidad_id.is_not(None)
                     )
                 )
             )
@@ -741,7 +771,9 @@ async def crear_factura(usuario_id, pedidos, envio):
             FacturaItem(
                 producto=producto,
                 producto_nombre=producto.nombre,
-                unidad_medida=producto.unidad_medida,
+                unidad_medida=(
+                    producto.unidad.nombre if producto.unidad else "unidad"
+                ),
                 precio_unitario=precio,
                 cantidad=cantidad,
             )

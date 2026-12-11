@@ -488,6 +488,11 @@ def get_products():
     return jsonify(ejecutar(servicios.listar_productos()))
 
 
+@app.route("/api/catalogos", methods=["GET"])
+def get_catalogos():
+    return jsonify(ejecutar(servicios.listar_catalogos()))
+
+
 @app.route("/api/products", methods=["POST"])
 @requiere_roles(*ROLES_GESTION)
 def add_product():

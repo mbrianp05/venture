@@ -134,21 +134,6 @@ export default function ProductDetailPage() {
     return products.find((item) => item.slug === buscado)
   }, [products, slug])
 
-  const categorias = useMemo(
-    () =>
-      [...new Set(products.map((item) => item.categoria).filter(Boolean))].sort(
-        (a, b) => a.localeCompare(b, 'es'),
-      ),
-    [products],
-  )
-
-  const unidades = useMemo(
-    () =>
-      [...new Set(products.map((item) => (item.unidad_medida || '').trim()).filter(Boolean))]
-        .sort((a, b) => a.localeCompare(b, 'es')),
-    [products],
-  )
-
   if (loading) return <DetailSkeleton />
 
   if (!product) {
@@ -275,8 +260,6 @@ export default function ProductDetailPage() {
         <ProductForm
           key={product.nombre}
           product={product}
-          categorias={categorias}
-          unidades={unidades}
           onSave={handleSave}
           onClose={() => setEditando(false)}
         />

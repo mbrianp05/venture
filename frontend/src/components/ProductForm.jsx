@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { Image, Loader2, Plus, Save, X } from 'lucide-react'
-import { uploadProductPhoto } from '../api'
+import { useEffect, useRef, useState } from 'react'
+import { Image, Loader2, Plus, Ruler, Save, X } from 'lucide-react'
+import { getCatalogos, uploadProductPhoto } from '../api'
 import { TEXTO_REPOSICION } from '../lib/stock'
 import { primerError, validar } from '../lib/validaciones/comun'
 import {
@@ -8,29 +8,13 @@ import {
   esquemaProducto,
   validarFotosNuevas,
 } from '../lib/validaciones/productos'
-import CategoryAutocomplete from './CategoryAutocomplete'
+import CatalogAutocomplete from './CatalogAutocomplete'
 import DiscountEditor from './DiscountEditor'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-
-const UNIDADES_BASE = [
-  'unidad',
-  'par',
-  'docena',
-  'metro',
-  'centímetro',
-  'kg',
-  'gramo',
-  'litro',
-  'ml',
-  'paquete',
-  'caja',
-  'rollo',
-  'set',
-]
 
 const fieldClass = 'mt-1.5 bg-background/50 focus-visible:bg-background/70'
 
@@ -48,10 +32,9 @@ export default function ProductForm({
   product,
   onSave,
   onClose,
-  categorias = [],
-  unidades = [],
 }) {
   const isEditing = Boolean(product)
+  const [catalogos, setCatalogos] = useState({ categorias: [], unidades: [] })
   const [values, setValues] = useState(() => ({
     nombre: product?.nombre ?? '',
     precio: product?.precio != null ? String(product.precio) : '',
@@ -78,16 +61,23 @@ export default function ProductForm({
   const fileInputRef = useRef(null)
   const photosRef = useRef(photos)
 
-  const unidadesSugeridas = useMemo(() => {
-    const vistas = new Map()
-    for (const unidad of [...UNIDADES_BASE, ...unidades]) {
-      const valor = String(unidad || '').trim()
-      if (!valor) continue
-      const clave = valor.toLocaleLowerCase('es')
-      if (!vistas.has(clave)) vistas.set(clave, valor)
+  useEffect(() => {
+    let activo = true
+    getCatalogos()
+      .then((datos) => {
+        if (!activo) return
+        setCatalogos({
+          categorias: datos?.categorias || [],
+          unidades: datos?.unidades || [],
+        })
+      })
+      .catch(() => {
+        // Si falla, el formulario sigue funcionando con texto libre.
+      })
+    return () => {
+      activo = false
     }
-    return [...vistas.values()]
-  }, [unidades])
+  }, [])
 
   useEffect(() => {
     photosRef.current = photos
@@ -252,19 +242,16 @@ export default function ProductForm({
             <Label htmlFor="producto-unidad" className="mb-1.5 font-medium">
               Unidad
             </Label>
-            <Input
+            <CatalogAutocomplete
               id="producto-unidad"
-              list="producto-unidades"
               value={values.unidad_medida}
-              onChange={(event) => update('unidad_medida', event.target.value)}
+              onChange={(valor) => update('unidad_medida', valor)}
+              opciones={catalogos.unidades}
+              singular="unidad"
+              plural="unidades"
               placeholder="Ej: unidad, metro, par"
-              className={fieldClass}
+              icon={Ruler}
             />
-            <datalist id="producto-unidades">
-              {unidadesSugeridas.map((unidad) => (
-                <option key={unidad} value={unidad} />
-              ))}
-            </datalist>
           </div>
 
           <div>
@@ -305,11 +292,14 @@ export default function ProductForm({
             <Label htmlFor="producto-categoria" className="mb-1.5 font-medium">
               Categoría (opcional)
             </Label>
-            <CategoryAutocomplete
+            <CatalogAutocomplete
               id="producto-categoria"
               value={values.categoria}
               onChange={(valor) => update('categoria', valor)}
-              categorias={categorias}
+              opciones={catalogos.categorias}
+              singular="categoría"
+              plural="categorías"
+              placeholder="Ej: Collares, Herramientas…"
             />
           </div>
 

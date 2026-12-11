@@ -226,13 +226,6 @@ export default function ProductsView({
       .sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'))
   }, [products])
 
-  const unidades = useMemo(
-    () =>
-      [...new Set(products.map((product) => (product.unidad_medida || '').trim()).filter(Boolean))]
-        .sort((a, b) => a.localeCompare(b, 'es')),
-    [products],
-  )
-
   const filtered = useMemo(() => {
     const term = busquedaDiferida.trim().toLowerCase()
     return products.filter((product) => {
@@ -290,8 +283,6 @@ export default function ProductsView({
           <ProductForm
             key="nuevo"
             product={null}
-            categorias={categorias.map((item) => item.nombre)}
-            unidades={unidades}
             onSave={onCreate}
             onClose={() => setShowForm(false)}
           />

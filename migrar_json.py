@@ -22,7 +22,6 @@ from sqlalchemy import func, select, text
 
 from database import ejecutar, inicializar_base, sesion_bd
 from models import (
-    Categoria,
     Configuracion,
     Descuento,
     Envio,
@@ -34,6 +33,7 @@ from models import (
     ProductoFoto,
     Usuario,
 )
+from servicios import obtener_categoria, obtener_unidad
 from slug import posibles_slugs
 from texto import sin_etiquetas
 
@@ -82,21 +82,6 @@ def precio_unitario_json(producto, fecha):
     return precio
 
 
-async def obtener_categoria(sesion, nombre):
-    nombre = sin_etiquetas(nombre).strip()[:60]
-    if not nombre:
-        return None
-    categoria = await sesion.scalar(
-        select(Categoria).where(func.lower(Categoria.nombre) == nombre.casefold())
-    )
-    if categoria:
-        return categoria
-    categoria = Categoria(nombre=nombre)
-    sesion.add(categoria)
-    await sesion.flush()
-    return categoria
-
-
 async def importar(forzar=False, ejemplo=False):
     await inicializar_base(sembrar=False)
 
@@ -131,7 +116,8 @@ async def importar(forzar=False, ejemplo=False):
             await sesion.execute(text(
                 "TRUNCATE TABLE envio_facturas, envios, factura_items, "
                 "facturas, producto_fotos, producto_descuentos, productos, "
-                "categorias, usuarios, configuracion RESTART IDENTITY CASCADE"
+                "categorias, unidades, usuarios, configuracion "
+                "RESTART IDENTITY CASCADE"
             ))
 
         existentes = 0
@@ -193,14 +179,15 @@ async def importar(forzar=False, ejemplo=False):
                 nombre=nombre,
                 slug=slug,
                 precio=Decimal(str(datos.get("precio") or 0)),
-                unidad_medida=sin_etiquetas(
-                    datos.get("unidad_medida") or "unidad"
-                ).strip() or "unidad",
                 descripcion=sin_etiquetas(datos.get("descripcion")).strip(),
                 stock=stock,
                 reposicion_pendiente=bool(datos.get("reposicion_pendiente"))
                 and stock <= 0,
             )
+            unidad = await obtener_unidad(
+                sesion, datos.get("unidad_medida")
+            )
+            producto.unidad = unidad
             producto.categoria = await obtener_categoria(
                 sesion, datos.get("categoria")
             )
