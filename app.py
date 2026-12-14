@@ -93,6 +93,8 @@ def entero_entorno(nombre, defecto):
     except (TypeError, ValueError):
         return defecto
 
+def es_ruta_api():
+    return request.path == "/api" or request.path.startswith("/api/")
 
 LIMITE_LOGIN_USUARIO = LimitadorIntentos(
     max_intentos=entero_entorno("LOGIN_MAX_INTENTOS", 5),
@@ -104,7 +106,12 @@ LIMITE_LOGIN_IP = LimitadorIntentos(
     ventana=entero_entorno("LOGIN_VENTANA_SEGUNDOS", 900),
     bloqueo=entero_entorno("LOGIN_BLOQUEO_SEGUNDOS", 900),
 )
-
+# Limitador global para toda la API (ej. 300 peticiones cada 60 segundos)
+LIMITE_API_GLOBAL = LimitadorIntentos(
+    max_intentos=entero_entorno("API_MAX_PETICIONES", 300),
+    ventana=entero_entorno("API_VENTANA_SEGUNDOS", 60),
+    bloqueo=entero_entorno("API_BLOQUEO_SEGUNDOS", 60),
+)
 
 def ip_cliente():
     # No se usa X-Forwarded-For: sin un proxy de confianza sería falsificable.
@@ -213,10 +220,6 @@ def uploaded_file(filename):
     return send_from_directory(UPLOAD_DIR, filename)
 
 
-def es_ruta_api():
-    return request.path == "/api" or request.path.startswith("/api/")
-
-
 RUTAS_PUBLICAS = {
     "/api/auth/login",
     "/api/auth/register",
@@ -231,6 +234,29 @@ RUTAS_PUBLICAS_LECTURA = {
     "/api/products",
 }
 
+@app.before_request
+def limitar_peticiones_global():
+    # Ignoramos OPTIONS (peticiones de CORS) y archivos estáticos
+    if request.method == "OPTIONS":
+        return None
+    if request.path.startswith(("/uploads/", "/assets/", "/favicon")):
+        return None
+
+    if es_ruta_api():
+        ip = ip_cliente()
+        # Verificamos si ya está bloqueado
+        espera = LIMITE_API_GLOBAL.espera(ip)
+        if espera:
+            respuesta = jsonify({
+                "error": f"Demasiadas peticiones. Espera {espera} segundos."
+            })
+            respuesta.headers["Retry-After"] = str(espera)
+            return respuesta, 429
+
+        # Registramos la petición
+        LIMITE_API_GLOBAL.registrar_peticion(ip)
+
+    return None
 
 @app.before_request
 def exigir_sesion():

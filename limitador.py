@@ -56,6 +56,28 @@ class LimitadorIntentos:
 
             self._limpiar(ahora)
 
+    def registrar_peticion(self, clave):
+        """Cuenta una petición normal (para rate limiting global)."""
+        if not clave:
+            return
+
+        ahora = time.monotonic()
+        with self._candado:
+            intentos = [
+                momento
+                for momento in self._intentos.get(clave, [])
+                if ahora - momento < self.ventana
+            ]
+            intentos.append(ahora)
+
+            if len(intentos) >= self.max_intentos:
+                self._bloqueos[clave] = ahora + self.bloqueo
+                self._intentos.pop(clave, None)
+            else:
+                self._intentos[clave] = intentos
+
+            self._limpiar(ahora)
+
     def limpiar(self, clave):
         """Borra el historial de una clave tras un login exitoso."""
         if not clave:
