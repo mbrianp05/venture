@@ -49,6 +49,27 @@ MESES_CORTOS = (
     "jul", "ago", "sep", "oct", "nov", "dic",
 )
 
+TRANSICIONES_PERMITIDAS = {
+    "pendiente": {"en_envio", "pagada", "cancelada"},
+    "en_envio": {"pagada", "cancelada"},
+    "pagada": {"cancelada"},
+    "cancelada": {"pendiente"},
+}
+
+def _validar_transicion(estado_actual, estado_nuevo):
+    """Lanza un error si el cambio de estado no está permitido."""
+    # Si el estado no cambia, no hay nada que validar
+    if estado_actual == estado_nuevo:
+        return
+        
+    permitidos = TRANSICIONES_PERMITIDAS.get(estado_actual, set())
+    if estado_nuevo not in permitidos:
+        estados_validos = ", ".join(sorted(permitidos))
+        raise ErrorServicio(
+            f"No se puede cambiar una factura de «{estado_actual}» a «{estado_nuevo}». "
+            f"Estados permitidos desde «{estado_actual}»: {estados_validos}.",
+            400
+        )
 
 class ErrorServicio(Exception):
     """Error de negocio que la API convierte en una respuesta JSON."""
@@ -815,6 +836,8 @@ async def cambiar_estado_factura(numero, estado, motivo, usuario_nombre=""):
             )
 
         factura = coincidencias[0]
+
+        _validar_transicion(factura.estado, estado)
 
         if estado == "en_envio" and not factura.a_domicilio:
             raise ErrorServicio(
